@@ -14,7 +14,8 @@ lenses. It does not measure how often it succeeds.
 
 Each chain is a set of headless runs on one lens; nobody watched or steered a run. A Claude Opus 5.5 main agent drove
 each run and dispatched Claude Sonnet 5.5 subagents for reviews and searches. Every run's record lists exactly these
-two models. The skills were frozen before the first run, and all five runs carry the same skill file hashes. Besides the three
+two models. The skills were frozen before the first run; the skill file hashes recorded with each run (not published here) are
+the same in all five runs. Besides the three
 stage skills, two review skills (a layout review and an aberration review) were available in every run. The agent
 drove the optical design engine only through OptiVibe's typed tools and used local optimization only.
 
@@ -26,8 +27,21 @@ the lens. They are not a fixed pipeline, and the two chains are two examples of 
 | 1 | 60x NA 0.90 apochromat → 10x NA 0.45 long-working-distance objective | form → glass substitution → tolerancing optimization |
 | 2 | the chain 1 form lens → 266 nm laser-line wafer inspection objective | form → tolerancing optimization (no glass substitution) |
 
-Each step starts from the file the previous step delivered, and the file hashes confirm the hand-over. Chain 2 starts
-from the chain 1 form lens, before glass substitution.
+Each step starts from the file the previous step delivered; the file hashes recorded with the runs (not published
+here) confirm the hand-over. Chain 2 starts from the chain 1 form lens, before glass substitution.
+
+**Surface numbers on this page.** Both lenses are numbered from the side where the collimated light enters (the
+tube-lens side), so surface 1 is farthest from the specimen or wafer. Elements are counted the same way.
+
+| chain 1 (form, glass substitution and tolerancing optimization lenses: same layout) | | chain 2 (wafer objective) | |
+|---|---|---|---|
+| surfaces 1-3 | cemented doublet, elements 1-2 | surfaces 1-2 | element 1 |
+| surface 4 | aperture stop | surface 3 | aperture stop |
+| surfaces 5-7 | cemented doublet, elements 3-4 | surfaces 4-5 | element 2 |
+| surfaces 8-10 | cemented doublet, elements 5-6 | surfaces 6-7 | element 3 (the push element) |
+| surfaces 11-13 | cemented doublet, elements 7-8 (the push group) | surfaces 8-9 | element 4 |
+| surfaces 14-17 | cemented triplet, elements 9-11 | surfaces 10-11 | element 5, nearest the wafer |
+| surfaces 18-19, 20-21, 22-23 | elements 12, 13 and 14 (14 nearest the specimen) | surface 12 | wafer |
 
 ## 2. How a result is measured
 
@@ -40,7 +54,9 @@ This page reports two kinds of number and keeps them apart throughout:
 engine's generic high-precision tolerance preset, with element decenter 0.01 mm and element tilt 0.0167°. The assembler
 then refocuses and pushes one lens group sideways, within a range of ±0.05 mm per axis, and both corrections are
 optimized for each build (three damped-least-squares cycles). The criterion is the RMS wavefront error at the worst of
-the four fields, over all wavelengths. A build counts as diffraction limited at 0.0714 waves or less. The figure
+the four fields, over all wavelengths. The four fields are field angles on axis and at 0.5, 0.7 and 1.0 of the field
+radius: 0, 1.432, 2.005 and 2.862° on chain 1 (0, 0.5, 0.7 and 1.0 mm from the axis on the specimen, at 20 mm focal
+length), and 0, 0.716, 1.003 and 1.432° on chain 2 (0, 0.25, 0.35 and 0.5 mm on the wafer). A build counts as diffraction limited at 0.0714 waves or less. The figure
 reported is the **share of builds diffraction limited**, together with the mean and the 90th percentile (P90) of the
 as-built RMS.
 
@@ -53,7 +69,8 @@ under this optimizer, and the judge script checks only the push axes. So the ±0
 enforces, and this page does not quote it as one. What the builds actually did: refocus moved by at most 0.075 mm in
 any judged lens (0.034 mm or less on chain 2). On the push, the judge counts any build whose push ends at or past
 ±0.05 mm. That happened in 1, 0 and 1 builds on the three chain 1 lenses (largest push 0.060 mm) and in none on
-chain 2. Counting those builds as failures changes no share on this page.
+chain 2. Counting those builds as failures changes no share on this page: on both chain 1 lenses it is the same
+simulated build, and it already failed the threshold (worst-field RMS 0.237 and 0.238 waves).
 
 **Shared draws.** Some judges run every lens with the same random seed (seed 1, read back from the tolerance editor
 after insertion), so that lenses can be compared build by build. Other judges are unseeded, and their figures
@@ -64,7 +81,7 @@ subtracted from each other.
 ## 3. Chain 1 headline: the three step lenses on shared draws
 
 The bench judge ran all three chain 1 lenses with the same seed, the same budget settings and the same push group (the
-cemented group at surfaces 11-13). The share of builds diffraction limited rose at each step.
+cemented doublet at surfaces 11-13, elements 7-8). The share of builds diffraction limited rose at each step.
 
 **Table A. Chain 1, one row per lens.**
 
@@ -100,7 +117,7 @@ The lens kept the same 14 elements and stayed all spherical, and every target th
 | NA (real marginal ray) | 0.899 | 0.4498 | 0.45 ±0.02 |
 | field | 0.37 mm | 2.0 mm | 2 mm |
 | working distance, vertex / rim | 0.130 / 0.101 mm | 6.903 / 6.100 mm | ≥ 5.0 mm |
-| polychromatic Strehl, by field | 0.911 / 0.830 / 0.627 | 0.996 / 0.979 / 0.969 / 0.948 | ≥ 0.80 |
+| polychromatic Strehl, by field | 0.911 / 0.830 / 0.627 (the seed has three fields: 0, 1.575 and 3.15°) | 0.996 / 0.979 / 0.969 / 0.948 | ≥ 0.80 |
 | polychromatic RMS wavefront, 4 fields (waves) | — | 0.0126 / 0.0196 / 0.0247 / 0.0364 | ≤ 0.075 |
 | clearance violations | 16 | 0 | 0 |
 | glasses swapped | — | 2 | — |
@@ -113,8 +130,8 @@ cemented calcium fluoride joins it kept from the seed as a thermal build risk th
 ## 5. Chain 1, glass substitution: three glasses changed, the form kept
 
 The agent re-optimized every glass trial beside a control that got the same optimization. It screened 14 slots and
-kept 5 changes in sequence. Three slots ended different from the form lens: surface 1 became S-LAH60, surface 2 became
-S-FPM2, and surface 6 went from calcium fluoride to S-FPL53. All numbers below are agent-measured:
+kept 5 changes in sequence. Three slots ended different from the form lens: element 1 (surface 1) became S-LAH60, element 2
+(surface 2) became S-FPM2, and element 4 (surface 6) went from calcium fluoride to S-FPL53. All numbers below are agent-measured:
 
 | quantity | form lens | glass substitution lens |
 |---|---|---|
@@ -144,6 +161,9 @@ All numbers below are agent-measured:
 | last keep, paired | — | +0.0054 ± 0.0010 |
 | sensitivity tool's RSS estimate | 0.338 | 0.2467 |
 | polychromatic RMS wavefront, 4 fields (waves) | 0.01026 / 0.01239 / 0.01372 / 0.01945 | 0.01124 / 0.01257 / 0.01419 / 0.02313 |
+
+(The start lens is the glass substitution lens. At the 0.7 field this run read 0.01372 waves; the glass substitution
+run had read 0.01371 on the same lens in section 5. The bench judge reads 0.01372.)
 
 The cost is nominal sharpness at every field. The agent's report says "worse at every field (edge +19 %)". The
 delivered lens stays under the brief's 0.040-wave cap and well inside the 0.0714-wave limit. The brief's target was
@@ -191,19 +211,30 @@ columns). In its own words: "I never tested a second glass in the
 design."
 
 **Joins and element count.** The agent opened all 6 cemented joins into air gaps. With a 14-element lens that met all
-targets in hand, it then removed elements one at a time and ran each trial to rest. Every trial from 11 elements down
-to 6 met all targets. It delivered 5 elements:
+targets in hand, it then removed elements one at a time and ran each trial to rest. It started with two 13-element
+trials (each with one element removed) and one 12-element trial; its report's table starts at 11 elements, so the
+first three rows below come from its tool log. Every trial from 11 elements down to 6 met all targets (agent's
+report); the 13- and 12-element trials met the RMS target and the clearance check (tool log). It delivered 5
+elements:
 
 | elements | RMS wavefront, 4 fields (waves) | track (mm) |
 |---|---|---|
+| 13, first trial (tool log) | 0.0089 / 0.0083 / 0.0089 / 0.0151 | 76.18 |
+| 13, second trial (tool log) | 0.0090 / 0.0078 / 0.0085 / 0.0156 | 77.08 |
+| 12 (tool log) | 0.0085 / 0.0078 / 0.0086 / 0.0150 | 78.03 |
 | 11 | 0.0055 / 0.0063 / 0.0062 / 0.0096 | 80.00 |
 | 10 | 0.0067 / 0.0077 / 0.0078 / 0.0179 | 79.71 |
 | 9 | 0.0074 / 0.0094 / 0.0093 / 0.0209 | 79.50 |
 | 8 | 0.0037 / 0.0033 / 0.0040 / 0.0102 | 79.98 |
 | 7 | 0.0106 / 0.0104 / 0.0106 / 0.0127 | 70.04 |
 | 6 | 0.0074 / 0.0069 / 0.0071 / 0.0099 | 69.18 |
-| 5, one variant (rejected: edge 0.047 waves) | 0.0285 / 0.0219 / 0.0225 / 0.0470 | 45.96 |
+| 5, first variant (set aside, see below) | 0.0285 / 0.0219 / 0.0225 / 0.0470 | 45.96 |
 | **5, front element removed (delivered)** | **0.0084 / 0.0111 / 0.0135 / 0.0199** | **80.00** |
+
+The first five-element variant met the 0.0714-wave target. The agent set it aside because the edge field used 66 %
+of that limit (0.047 waves), against 14 % for the 6-element trial, as its notes during the run say; its report's
+table labels it "rejected: edge error 0.047". It then built a second five-element variant without the front element
+of the 6-element trial, which read 0.0199 waves at the edge, and delivered that one.
 
 The delivered lens (agent-measured): RMS wavefront 0.0084 / 0.0111 / 0.0135 / 0.0199 waves against a target of 0.0714
 or less; Strehl 0.9973 / 0.9943 / 0.9924 / 0.9860; focal length 20.0000 mm; NA 0.4498.
@@ -215,8 +246,8 @@ about half the edge wavefront error (0.0099 against 0.0199 waves) at 69.18 mm tr
 ## 10. Chain 2, as built before tolerancing
 
 Under this budget, the 5-element lens starts high but short of its 99 % target. The bench judge probed three push candidates at 200 builds
-each: the first element (surfaces 1-2), 73.5 %; the element at surfaces 6-7, 92.5 %; and the element at surfaces 8-9,
-84.0 %. It chose the element at surfaces 6-7. On 2000 builds, 92.05 % were diffraction limited, with a mean as-built
+each: element 1 (surfaces 1-2), 73.5 %; element 3 (surfaces 6-7), 92.5 %; and element 4 (surfaces 8-9), 84.0 %. It
+chose element 3. On 2000 builds, 92.05 % were diffraction limited, with a mean as-built
 RMS of 0.0468 waves. The brief's target for this lens was 99 %.
 
 ## 11. Chain 2, tolerancing optimization: nothing kept, and why
@@ -244,9 +275,9 @@ values below are bench-re-measured and match the agent's to the four decimals it
 |---|---|---|---|---|---|---|---|---|
 | chain 1 form lens at 266 nm | 14 | visible-light glasses, cemented | unusable: more than 3,000 waves (agent) | 6.903 | 76.0 | not judged | not judged | seed |
 | wafer form lens | 5 | SUPRASIL_1_2A | 0.00842 / 0.01987 | 5.3855 | 80.0 | **93.3 %** | 92.05 % | delivered (form), and delivered unchanged (tolerancing optimization) |
-| candidate 1 (round 6: angle-of-incidence ceiling on surface 1) | 5 | same | 0.00875 / 0.02192 | 5.3855 | 80.0000 | 92.55 % | — | not delivered |
-| candidate 2 (round 7: candidate 1 plus an angle-of-incidence ceiling on surface 4) | 5 | same | 0.01249 / 0.02612 | 5.3855 | 80.0001 | 86.2 % | — | not delivered |
-| candidate 3 (round 14: wider gap after surface 5, from a layout review) | 5 | same | 0.00854 / 0.02002 | 5.3855 | not reported | 93.85 % | — | not delivered |
+| candidate 1 (round 6: angle-of-incidence ceiling on surface 1, the front face of element 1) | 5 | same | 0.00875 / 0.02192 | 5.3855 | 80.0000 | 92.55 % | — | not delivered |
+| candidate 2 (round 7: candidate 1 plus an angle-of-incidence ceiling on surface 4, the front face of element 2) | 5 | same | 0.01249 / 0.02612 | 5.3855 | 80.0001 | 86.2 % | — | not delivered |
+| candidate 3 (round 14: wider air gap after surface 5, between elements 2 and 3, from a layout review) | 5 | same | 0.00854 / 0.02002 | 5.3855 | not reported | 93.85 % | — | not delivered |
 
 Paired by build against the start lens:
 
@@ -269,7 +300,7 @@ lens to R1 is unconfirmed, because the gauge refuses the start lens." (R1 is its
 
 ## 14. Who measured what
 
-**Table E.**
+**Table D.**
 
 | agent-measured, in the run | bench-re-measured, after the run |
 |---|---|
@@ -285,13 +316,13 @@ the readings match.
 
 ## 15. Setup
 
-**Table D.**
+**Table E.**
 
 | item | value |
 |---|---|
 | main agent | Claude Opus 5.5 |
 | subagents | Claude Sonnet 5.5 |
-| skills | frozen before the runs; same file hashes in all five runs |
+| skills | frozen before the runs; same recorded file hashes in all five runs (not published) |
 | tools | OptiVibe typed tools for all design work (plus file read/write, skills and subagents; no shell); local optimization only |
 | human input during a run | none (headless) |
 | time caps from the briefs | form 180 min (chain 1), 150 min (chain 2); glass substitution about 60 min; tolerancing optimization about 2 h 30 min (both chains) |
@@ -315,8 +346,9 @@ the readings match.
   so identical perturbations are not claimed for the form lens.
 - **Chain 1 ends at 32.6 % against a 90 % target.** The steps improved the share, but under this budget and one push
   the lens is not buildable to that target.
-- **The push group was chosen on the glass substitution lens** (cemented group at surfaces 11-13 at 24.5 %, cemented
-  group at surfaces 14-17 at 22.0 %, cemented group at surfaces 1-3 at 9.0 %, 200 builds each). It was then forced on
+- **The push group was chosen on the glass substitution lens** (cemented doublet at surfaces 11-13, elements 7-8, at 24.5 %;
+  cemented triplet at surfaces 14-17, elements 9-11, at 22.0 %; cemented doublet at surfaces 1-3, elements 1-2, at
+  9.0 %; 200 builds each). It was then forced on
   the form and tolerancing optimization lenses. The form lens was not probed on other groups, so 18.3 % may understate
   what it could reach with its own best group.
 - **The tolerance budget is the 10x preset, reused unchanged at 266 nm.** The same millimetre and degree errors cost
@@ -350,6 +382,7 @@ A run of the same two chains with a local model is planned.
 The estimator's refusal on good start lenses is fixed in this release. The runs on this page used the tools before
 the fix. The estimator now refuses only when the gap is over 5 % and also over 2e-4 waves^2 in squared RMS, and its
 refusal names the sensitivity mode as the way to read the nominal. On the two start lenses of this page it now gives a
-reading: 0.899 on the wafer objective (push at surfaces 6-7) and 0.260 on the 10x objective (push at the cemented group, surfaces 11-13), each
+reading: 0.899 on the wafer objective (push at surfaces 6-7) and 0.260 on the 10x tolerancing start lens, that is the glass substitution lens (push at the cemented doublet,
+surfaces 11-13), each
 a share of builds diffraction limited. These were measured with the fix, not in the demo runs, and read a little
 below the bench judge's figures for the same lenses (sections 10 and 3).
