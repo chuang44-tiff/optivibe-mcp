@@ -6,7 +6,8 @@ It is experimental.
 
 ![The run viewer following an agent's design run: the lens sketch with a scale bar, the saved candidates and the merit trend](doc/run-viewer/run-viewer.gif)
 
-*The run viewer replaying a demo run: each saved candidate, its layout and its numbers. [The run, and how it was
+*The run viewer replaying one unattended agent run: a 60× objective reworked into a 10× / NA 0.45 objective, track
+183 → 76 mm and worst-field Strehl 0.17 → 0.95 across its saved lenses. [The run, and how it was
 measured](demos/opus-chains-0-2-6/README.md).*
 
 ## Quick start
