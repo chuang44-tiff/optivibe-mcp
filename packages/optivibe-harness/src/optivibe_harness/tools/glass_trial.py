@@ -16,6 +16,7 @@ import os
 import time
 import uuid
 
+from ..errors import ToolParamError
 from ..server import ToolSpec
 from . import _analysis_common as _ac
 from . import _glass_explain_read as _ger
@@ -28,6 +29,8 @@ from . import analysis_measure as _am
 from . import glass_explain as _ge
 from . import lens_glass as _lg
 from . import load_design as _ld
+from .clearance import resolve_floors as _resolve_floors
+from .analysis_raytrace import trace_rays as _trace_rays   # module alias so a test can patch the trace
 from .glass_explain import explain_glass_swaps as _explain
 from .lens_glass import _load_catalog_proven
 from .lens_glass import substitute_glass as _substitute_glass
@@ -92,10 +95,14 @@ _MSG = {
              "of them on different elements",
     "free_stop": "require_free_stop must be true or false",
     "drop": "drop must be true or false",
+    "floors": "min_air and min_glass must be finite numbers >= 0: %s",
     "open_dropped": "rerun this set with drop=false",
     "not_run": "not measured: see this call's error",
+    # The sentence ends with the refused-arm count (a refused arm is closed, so it is
+    # not in the open arms count).
     "coverage": "slots at rest %d of %d; open %s; untried %s; open arms %d; sweep %s; never tried %s; "
-                "search %.0f s since the first trial on these slots in this server session",
+                "search %.0f s since the first trial on these slots in this server session; "
+                "refused arms %d",
     "budget": "time_budget_s must be a number from 10 to 600",
     "budget_call": "time_budget_s is per arm (the control and each set) and one call is capped at "
                    "%g s: with %d sets each arm can have at most %g s",
@@ -127,8 +134,20 @@ _MSG = {
     "restore_not_verified": "the lens was not back at the lens as found after %s; not run",
     "call_aborted": "the call stopped at %s: %s; not run",
     "swap_not_landed": "surface %d reads %s from %s; asked %s from %s",
+    # A refused arm names its failing rays
+    # (the sentences below), and is closed: it is not in open_arms and does not hold sweep_done false.
+    # This generic text is the cause only when no traced ray fails.
     "merit_uncomputable": "the optimiser could not start from this swap (the merit function is "
-                          "not computable); try a glass nearer the present one",
+                          "not computable); the arm names its failing rays when the trace finds "
+                          "them, and is closed: more time does not help",
+    "uncomputable_ray": "the merit cannot be computed %s: at field %d the ray at pupil (%g, %g) fails "
+                        "to trace (errorCode %s); %d of %d traced rays fail",
+    "uncomputable_clear": "the merit cannot be computed %s; all %d traced rays trace, so no chief or "
+                          "marginal ray names the cause",
+    "uncomputable_untraced": "the merit cannot be computed %s; the rays could not be traced to name "
+                             "the cause (%s)",
+    "after_swap": "after this swap",
+    "as_found": "on the lens as found",
     "optimize_failed": "optimize refused (%s) or diverged",
     "ended_unphysical": "optimised into a lens that cannot be built: %s",
     "not_saved": "save_candidate failed: %s; no loadable file",
@@ -209,6 +228,18 @@ def _validate(params):
     if not isinstance(drop, bool):
         raise _Refuse("tool_param", _MSG["drop"])
     return sets, float(budget), explicit, name, free_stop, drop
+
+
+def _floors(params):
+    """: the clearance floors the caller passed, ``{}`` when it passed none (so the
+    arm's save_candidate call is today's byte for byte). Checked with the clearance tool's own resolver, before
+    any engine read, because save_candidate would swallow a bad floor and judge the arm at nothing."""
+    given = {k: params[k] for k in ("min_air", "min_glass") if params.get(k) is not None}
+    try:
+        _resolve_floors(given)
+    except ToolParamError as exc:
+        raise _Refuse("tool_param", _MSG["floors"] % (exc,)) from None
+    return given
 
 
 # --------------------------------------------------------------------------- #
@@ -355,6 +386,7 @@ class _Run:
         self.overhead_s = _ARM_OVERHEAD_S       # replaced by the measured overhead after the first arm
         self.overhead_seen = False
         self.free_stop, self.drop = free_stop, drop
+        self.floors = {}                        #: the call's min_air / min_glass, if any
         self.pair_um = pair_um
         self.control_violations = set()
         self.ckpt = None
@@ -629,7 +661,11 @@ def _arm(run, entries, label, control, budget):
         if err.startswith("the run passed its time budget"):
             run.stop_call = True
         if failed.get("error_family") == "optimize_merit_uncomputable" and not blocks:
-            return fail("merit_uncomputable", _MSG["merit_uncomputable"])
+            # The lens still holds the swap here (the restore comes later), so the rays can
+            # be traced now. The optimiser's own long error text is deliberately not copied.
+            text, rays, index = _refusal_evidence(run, entries, arm)
+            d.update(failing_rays=rays, swap_index=index)
+            return fail("merit_uncomputable", text)
         return fail("optimize_failed", _MSG["optimize_failed"] % (failed.get("error_family"),))
     verdict = str(last.get("verdict"))
     gain = _last_gain(blocks)
@@ -640,7 +676,10 @@ def _arm(run, entries, label, control, budget):
     if verdict.endswith("_unphysical"):
         summary = (ga.get("reason") or ga.get("status")) if isinstance(ga, dict) else None
         return fail("ended_unphysical", _MSG["ended_unphysical"] % (summary or verdict,))
-    saved = _save_candidate(run.session, {"design_name": run.name, "label": label, "render": True})
+    # The control and every trial are judged at the same floors (run.floors is {} when
+    # the caller passed none, which is the old call).
+    saved = _save_candidate(run.session, {"design_name": run.name, "label": label, "render": True,
+                                          **run.floors})
     saved = saved if isinstance(saved, dict) else {}
     if not saved.get("ok"):
         if saved.get("zmx_ok") is True and saved.get("zmx_path"):     # the lens file landed
@@ -727,11 +766,68 @@ def _gate_first_order(run, vec, control, detail, arm):
     return None
 
 
+_TRACE_PUPIL = ((0.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0))   # chief + 4 marginal
+_MAX_FAILING_RAYS = 6
+
+
+def _trace_plan(system):
+    """``[(field number, Hx, Hy)]`` from the field table. OpticStudio normalises a field by the largest
+    radial field (Radial, the default) or by the largest |X| and |Y| separately (Rectangular). This is
+    this tool's reading of that rule; it is not in doc/zemax-api (Inferred); a lens whose field table
+    does not say its normalisation is read as Radial. Raises when the table cannot be read."""
+    fields = system.SystemData.Fields
+    pts = [(float(fields.GetField(i).X), float(fields.GetField(i).Y))
+           for i in range(1, int(fields.NumberOfFields) + 1)]
+    try:
+        rect = "rect" in _ls._tok(fields.Normalization).lower()
+    except Exception:  # noqa: BLE001 -- no readable rule: Radial
+        rect = False
+    if rect:
+        mx, my = max((abs(x) for x, _ in pts), default=0.0), max((abs(y) for _, y in pts), default=0.0)
+    else:
+        mx = my = max((math.hypot(x, y) for x, y in pts), default=0.0)
+    return [(i, x / mx if mx > 0 else 0.0, y / my if my > 0 else 0.0) for i, (x, y) in enumerate(pts, 1)]
+
+
+def _refusal_evidence(run, entries, arm):
+    """: ``(message, failing_rays, swap_index)`` for an arm refused as merit_uncomputable. Traces the
+    chief and the four marginal rays at every field at the primary wave and keeps the ones whose errorCode is
+    not 0 (the raw code, capped); never raises."""
+    where = _MSG["as_found" if entries is None else "after_swap"]
+    before = arm.get("swap_before") or {}
+    index = [{"surface": e["surface"], "before": before.get(e["surface"]), "after": e.get("n_new")}
+             for e in entries or []]
+    try:
+        plan = [(f, hx, hy, px, py) for f, hx, hy in _trace_plan(run.session.system) for px, py in _TRACE_PUPIL]
+        env = _trace_rays(run.session, {"rays": [{"wave": run.prim, "Hx": hx, "Hy": hy, "Px": px, "Py": py}
+                                                 for _f, hx, hy, px, py in plan]})
+        rays = env.get("rays") if isinstance(env, dict) and env.get("ok") else None
+        if not isinstance(rays, list):
+            raise RuntimeError("trace_rays: %s" % ((env or {}).get("error_family") if isinstance(env, dict) else env))
+        if len(rays) != len(plan) or any(r.get("rayNumber") != k for k, r in enumerate(rays, 1)):
+            raise RuntimeError("trace_rays returned %d of %d rays" % (len(rays), len(plan)))
+        bad = [(p, r) for p, r in zip(plan, rays) if r.get("errorCode") != 0]
+    except Exception as exc:  # noqa: BLE001 -- the evidence is a courtesy: a failed trace never fails the arm
+        why = "%.120s" % (exc.args[0] if exc.args else type(exc).__name__,)
+        return _MSG["uncomputable_untraced"] % (where, why), [], index
+    failing = [{"field": f, "Hx": hx, "Hy": hy, "Px": px, "Py": py, "error_code": r.get("errorCode"),
+                "vignette_code": r.get("vignetteCode")} for (f, hx, hy, px, py), r in bad[:_MAX_FAILING_RAYS]]
+    if not failing:
+        return _MSG["uncomputable_clear"] % (where, len(plan)), [], index
+    first = failing[0]
+    return (_MSG["uncomputable_ray"] % (where, first["field"], first["Px"], first["Py"], first["error_code"],
+                                        len(bad), len(plan)), failing, index)
+
+
 def _swap(run, entries, arm):
     """Step 7: write the swap and read it back. Returns a message when it did not land."""
     system = run.session.system
     cats = system.SystemData.MaterialCatalogs
     reads = []
+    # The index the lens held before the write, at the primary wave (None when unreadable);
+    # only a merit_uncomputable arm serves it, as detail.swap_index.
+    arm["swap_before"] = {e["surface"]: _get(system, "INDX", {2: ("Surf", e["surface"]),
+                                                              3: ("Wave", run.prim)}) for e in entries}
     try:
         for e in entries:
             if not cats.IsCatalogInUse(e["canon"]):
@@ -832,9 +928,11 @@ def _checkpoint_refused(run, found):
 def _run(session, params, state):
     t0 = _call_clock()
     sets, budget, explicit, name, free_stop, drop = _validate(params)
+    floors = _floors(params)
     term, pair = params.get("term"), params.get("pair")
     x1, predictions = _gate(session, term, pair, sets, free_stop)
     run = _Run(session, term, x1.get("pair_um"), budget, name, free_stop, drop, explicit, t0)
+    run.floors = floors
     run.plan()
     run.slots = [s for e in x1["elements"] for s in range(e["surfaces"][0], e["surfaces"][1])]
     _binding(session.system, sets, run.prim_um)
@@ -1112,7 +1210,8 @@ def _trial_row(run, i, entries, res, cvec, cvalue, prediction):
 
 
 def _open_arms(sets, res, cmsg, trials, stops):
-    """Every arm not measured (the control first) with the action that closes it. Reads the rows."""
+    """Every arm not measured (the control first) with the action that closes it, except a trial refused as
+    merit_uncomputable (tried and closed, counted by ``_coverage``). Reads the rows."""
     control, arms, out = res["control"], res["arms"], []
 
     def entry(name, swaps, status, stop, arm, action):
@@ -1126,6 +1225,8 @@ def _open_arms(sets, res, cmsg, trials, stops):
         row = trials[i] if trials else None
         if row and row["status"] == "measured":
             continue
+        if row and row["status"] == "not_measured" and row["reason"] == "merit_uncomputable":
+            continue                 #: tried and refused, closed; counted as refused_arm_count
         status = row["status"] if row else "not_measured"
         swaps = [{k: x[k] for k in ("surface", "glass", "catalog")} for x in e]
         entry(_arm_name(i + 1), swaps, status, stops[i], arms[i] if i < len(arms) else None,
@@ -1161,11 +1262,15 @@ def _coverage(run, sets, res, open_arms):
     never = [x for x in run.slots if x not in scope["ever"]]
     done = not open_ and not untried and not open_arms     # an arm this call left open is not done
     wall = round(_call_clock() - scope["t0"], 1)
+    # A trial refused as merit_uncomputable is closed (not in open_arms), so it is counted here
+    refused = sum(1 for a in res["arms"] if a and a["status"] == "not_measured" and a["reason"] == "merit_uncomputable")
     names = lambda rows: ", ".join("S%d" % x for x in rows) or "none"  # noqa: E731
     return {"slots": run.slots, "at_rest": at_rest, "open": open_, "untried": untried,
             "sweep_done": done, "never_tried": never, "search_wall_s": wall, "open_arm_count": len(open_arms),
+            "refused_arm_count": refused,
             "summary": _MSG["coverage"] % (len(at_rest), len(run.slots), names(open_), names(untried),
-                                           len(open_arms), "done" if done else "not done", names(never), wall)}
+                                           len(open_arms), "done" if done else "not done", names(never), wall,
+                                           refused)}
 
 
 def _budget_block(run, sets, res):
@@ -1250,7 +1355,8 @@ TRIAL_GLASS_SWAPS_SPEC = ToolSpec(
     required_params=("term", "swaps"),
     param_types={"term": "string", "pair": "string", "swaps": "array",
                  "time_budget_s": "number", "design_name": "string",
-                 "require_free_stop": "boolean", "drop": "boolean"},
+                 "require_free_stop": "boolean", "drop": "boolean",
+                 "min_air": "number", "min_glass": "number"},
     description=(
         "Changes glass, re-optimises, measures, saves and puts the lens back as found. swaps: 1 to "
         "4 sets, e.g. [{\"surface\":5,\"glass\":\"N-SK16\",\"catalog\":\"SCHOTT\"}]; a set may be a "
@@ -1289,8 +1395,12 @@ TRIAL_GLASS_SWAPS_SPEC = ToolSpec(
         "(default true) is passed to every optimise; pass false to trial a lens whose stop sits on "
         "a glass vertex. drop (default true) allows the dropped verdict; pass false to screen, so "
         "no arm is dropped. An arm that ends up to 1e-3 mm under a clearance floor (the solver's residual) is "
-        "measured and carries floor_warning; a larger miss is refused. open_arms lists every arm not measured (the "
-        "control included) with the action that closes it. coverage counts this lens's glass rows at "
+        "measured and carries floor_warning; a larger miss is refused. min_air and min_glass (mm, optional, default 0.5 "
+        "and 1.0) are the clearance floors every arm and the control are judged at: pass the design's own. open_arms lists every arm not measured (the "
+        "control included) with the action that closes it, except a trial refused as merit_uncomputable "
+        "(the merit cannot be computed after the swap): that arm names its failing rays in its message "
+        "and in detail.trials (failing_rays, swap_index), is closed, and is counted in "
+        "coverage.refused_arm_count, not in open_arms. coverage counts this lens's glass rows at "
         "rest, open or untried across calls (information, not a gate); it resets when anything the lens state records changes except glass: radii, thicknesses, conics, "
         "semi-diameters, surface types, solves, even-asphere terms, the stop, merit rows, wavelengths, fields, aperture; vignetting and other settings are not seen. "
         "coverage also reports sweep_done (every slot at rest on the current lens and no arm of this "

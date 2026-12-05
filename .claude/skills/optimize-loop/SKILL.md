@@ -107,6 +107,9 @@ edge worse. Before you name a limiting aberration or launch an operand-targeted 
 last: build the form and correct the third-order aberrations first. When the lens is at rest ("Rest takes budget")
 and secondary colour or field curvature is what remains, run `design-glass-matching` on the unchanged merit. When it
 hands the form back, take it up here for one attempt within the brief, then return to glass and judge again.
+When the edge field stalls and colour is suspected, `save_candidate` and dispatch `colour-reader` (by type) with that seq and `artifact_sha256` and the exact arguments of its three calls (it guesses none), no lens-changing call until it replies; open the data file the reply names (`data_path`) and compare one number.
+Hold at most 2 colour rows (`AXCL`, `LACL`) in the merit, written as limits at the value already reached, never as targets with rising weights.
+Aiming at colour is the glass step's job, and only when the reader says colour is the larger part at the worst field.
 
 **Hard rules.**
 1. STRH never sits in the merit at an `optimize`; RWCE drives. Read Strehl at a stage end with

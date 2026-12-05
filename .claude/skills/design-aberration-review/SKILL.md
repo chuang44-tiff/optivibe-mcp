@@ -43,18 +43,23 @@ It mirrors `design-vision-review`: the reviewers advise, the main agent listens 
    When the replies are back, check `review_<n>/` (or the folder a reply says it re-rendered into) holds a PNG and a
    data file for every figure and configuration, and that each pair agrees on `config_evaluated`,
    `waves_selected.drawn` and `primary_wave`. Anything missing or mismatched: dispatch again.
-4. **Dispatch two reviewers**, in the foreground and in parallel, from `reviewer-prompt.md` beside this file (stop if
-   it is missing): one for the fan, one for field curvature / distortion. Fill its placeholders: `{FIGURE}` (ray fan,
-   or field curvature / distortion), `{DESIGN_INTENT}` (one line on what the lens is meant to be), `{CONFIG_FILES}`
+4. **Dispatch two reviewers** by type (`subagent_type: aberration-reviewer`), in the foreground and in parallel, one
+   for the fan, one for field curvature / distortion. Stop if that agent type is not installed or `reviewer-prompt.md`
+   beside this file is missing. The dispatch is line 1 `OPTIVIBE_ABERRATION_REVIEW_V1`, line 2 the absolute path of
+   `reviewer-prompt.md`, then the four placeholders as `NAME: value` lines: `FIGURE` (ray fan,
+   or field curvature / distortion), `DESIGN_INTENT` (one line on what the lens is meant to be), `CONFIG_FILES`
    (one line per configuration: `config <k>: render it with waves <list>, image <png path>, data <png stem>.data.json`
-   — ALL of them for that figure; for the fan add `, body image <fan_c<k>_body.png path>`) and `{REPLY_PATH}` (`review_<n>/fan_reply.md` or `fcd_reply.md`). Do not rewrite
-   the prompt's instructions.
+   — ALL of them for that figure; for the fan add `, body image <fan_c<k>_body.png path>`) and `REPLY_PATH` (`review_<n>/fan_reply.md` or `fcd_reply.md`). Do not rewrite
+   the prompt's instructions. **Reuse:** keep the `agentId` each reviewer returns (one for the fan, one for field
+   curvature / distortion). A later review is a `SendMessage` to that id with the same bindings, and you make no call that changes the lens and no `promote_best` until the reply is in. Dispatch a fresh
+   `Agent` instead when that instance has done 2 reviews, you do not know its id (after compaction, say), `SendMessage` errors, or the
+   reply is unusable.
 5. **Merge into ONE cross-plot picture**, not two verdicts side by side: which aberrations are present, how they are
    balanced against each other and across configurations, which one limits and at what configuration, field and wave.
    Each plot's scale is fitted to its own configuration, so two that look alike can differ several-fold: compare
    configurations by the numbers, never by eye. Every size claim quotes a value from a reply or a data file, and the
    merge names both reply files. If either reply is missing or unusable, there is no merged picture and no claim of a limiting
-   aberration — dispatch again.
+   aberration — dispatch again. `Read` or `Grep` one data file, by the exact path the reply names, and check one value it quotes against it.
 6. **Use it.** The merged picture picks the move, not one operand. Prefer a readable form to a stuck one even when its
    RMS is worse (the fan reviewer's `Form`): a readable form is worked on its named terms. A stuck form needs a new
    start or merit, not a longer run. Check the claim behind it with a numeric tool
@@ -64,7 +69,8 @@ It mirrors `design-vision-review`: the reviewers advise, the main agent listens 
 7. **Answer before you move on.** Record the answers to THIS review's suggestions (below) before the next
    design-changing call — after every review, not only the final one.
 8. **Review what you promote.** The last review is on the state you promote. If the design changed after it, review
-   again before `promote_best`, or say in your report why you did not.
+   again before `promote_best`, or say in your report why you did not. A review covers the lens until the next call
+   that changes it, so review last, then promote.
 
 ## Answering a suggestion
 

@@ -21,6 +21,12 @@ class ReferenceLayerError(Exception):
 
     error_family = "reference"
 
+    def __init__(self, *args, envelope_extra=None):
+        super().__init__(*args)
+        # Extra machine-readable fields for the dispatch error envelope (a refusal
+        # can list what IS accepted). Dispatch merges them without overwriting its own keys.
+        self.envelope_extra = dict(envelope_extra) if envelope_extra else None
+
 
 class ToolError(ReferenceLayerError):
     """Base class for dispatch/tool-layer errors."""

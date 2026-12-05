@@ -858,7 +858,7 @@ def parse_compensator_statistics(text, *, extremes=False):
 
 
 def parse_tol_report(text, *, mode, trials, criterion="wavefront", compensator="paraxial",
-                     back_surface=None, cpar_surface=None, cpar_pars=(3, 4)):
+                     back_surface=None, cpar_surface=None, cpar_pars=(3, 4), airgap_surface=None):
     """Parse the DECODED report string into the result fields (D11). NEVER zero-fills.
 
     Pure + fixture-testable. EVERY field parses to ``(value, found)``; an
@@ -918,6 +918,13 @@ def parse_tol_report(text, *, mode, trials, criterion="wavefront", compensator="
                     f"{compensator} (header lines missing: {missing}; found: {compensators})",
                     family="tolerancing_parse",
                 )
+        if airgap_surface is not None and f"Thickness {int(airgap_surface)}" not in compensators:
+            raise ToleranceError(
+                "the run did not apply the air-gap compensator; refusing to label it "
+                f"{compensator} (header line 'Compensator: Thickness {int(airgap_surface)}' missing; "
+                f"found: {compensators})",
+                family="tolerancing_parse",
+            )
     elif _DLS_HEADER in text:
         raise ToleranceError(
             "the report carries the DLS compensator header but compensator='paraxial' was "
@@ -977,6 +984,15 @@ def parse_tol_report(text, *, mode, trials, criterion="wavefront", compensator="
                     raise ToleranceError(
                         "the run did not apply the CPAR compensator; refusing to label it "
                         f"{compensator} (statistics blocks missing: {missing}; found: {sorted(have)})",
+                        family="tolerancing_parse",
+                    )
+            if airgap_surface is not None:
+                have = {blk["label"] for blk in out["compensator_statistics"]}
+                if f"Thickness {int(airgap_surface)}" not in have:
+                    raise ToleranceError(
+                        "the run did not apply the air-gap compensator; refusing to label it "
+                        f"{compensator} (statistics block 'Thickness {int(airgap_surface)}' missing; "
+                        f"found: {sorted(have)})",
                         family="tolerancing_parse",
                     )
     return out
@@ -1193,6 +1209,209 @@ def cpar_trial_bounds(text, cb1, ranges, *, rel=SAT_REL, n_expected=None):
                 hit = True
         at_bound.append(hit)
     return {"n_trials": len(trials), "axes": axes, "n_trials_at_bound": sum(at_bound), "at_bound": at_bound}
+
+
+# --------------------------------------------------------------------------- #
+# The native air-gap compensator (Phase 1): a thickness COMP on ONE caller-named air space, Monte Carlo only.
+# Every function below is ADDITIVE: a run without ``airgap`` never reaches any of them.
+# --------------------------------------------------------------------------- #
+_THICK_TRIAL_PREFIX_RE = re.compile(r"^\s*Thickness\s+(\d+)\s*:", re.I)
+# A per-trial value prints 6 significant digits; ``_print_step`` is half a unit of the last one.
+_PRINT_SIG_DIGITS = 6
+
+
+def _print_step(value):
+    """Half a unit in the 6th significant digit of ``value``: how far the printed number may sit from the true one."""
+    if not (isinstance(value, float) and math.isfinite(value)) or value == 0.0:
+        return 0.0
+    return 0.5 * 10.0 ** (math.floor(math.log10(abs(value))) - (_PRINT_SIG_DIGITS - 1))
+
+
+def mc_trial_series(text, wanted, *, n_expected=None):
+    """Per-trial values of the wanted compensators in a DLS Monte-Carlo report, paired with the trial rows. Pure.
+
+    ``wanted`` is a set of keys: ``("T", k)`` for a ``Thickness k:`` line, ``("P", surface, par)`` for a
+    ``Parameter p on Surface s:`` line. Scope: ``text[text.index("Monte Carlo Analysis:"):]``. A trial row opens a trial;
+    a wanted line (recognised by its PREFIX, case-insensitive, whatever its value) sets that trial's value. Returns
+    ``[{key: value}] * N`` in report order, or ``None`` (never zero-filled) when the pairing is not provable: no MC
+    header, nothing wanted, no trial, a wanted line before the first trial, a duplicate or non-finite value, a trial
+    missing a wanted key, or ``len(trials) != n_expected``.
+    """
+    start = text.find("Monte Carlo Analysis:")
+    if start < 0 or not wanted:
+        return None
+    trials = []
+    cur = None
+    for line in text[start:].splitlines():
+        if _MC_TRIAL_ROW_RE.match(line):
+            cur = {}
+            trials.append(cur)
+            continue
+        key, end = None, 0
+        m = _THICK_TRIAL_PREFIX_RE.match(line)
+        if m is not None:
+            key, end = ("T", int(m.group(1))), m.end()
+        else:
+            m = _CPAR_TRIAL_PREFIX_RE.match(line)
+            if m is not None:
+                key, end = ("P", int(m.group(2)), int(m.group(1))), m.end()
+        if key is None or key not in wanted:
+            continue
+        vm = _CPAR_TRIAL_VALUE_RE.match(line[end:])
+        value, found = _to_finite_float(vm.group(1)) if vm else (None, False)
+        if cur is None or key in cur or not found:
+            return None
+        cur[key] = value
+    if not trials or (n_expected is not None and len(trials) != int(n_expected)):
+        return None
+    if any(set(t) != set(wanted) for t in trials):
+        return None
+    return trials
+
+
+# The widened at-limit rule is only honest while the print step is small against the travel: past this fraction of the
+# travel the band the step opens is a material part of the bound itself and the counts are served as None.
+PRINT_STEP_MAX_FRAC = 0.05
+
+
+def airgap_print_ratio(nominal_lde, travel):
+    """``print step / travel`` for the run: the half print step of the LARGEST printed gap value (``|LDE| + travel``),
+    over the travel. One number per run, decided from the LDE thickness and the travel, never per trial."""
+    return _print_step(abs(float(nominal_lde)) + float(travel)) / float(travel)
+
+
+def airgap_print_decidable(nominal_lde, travel):
+    """``(decidable, ratio)``: the counts may be served when ``ratio <= PRINT_STEP_MAX_FRAC``. The one definition; the
+    live test's gap chooser calls it too."""
+    ratio = airgap_print_ratio(nominal_lde, travel)
+    return ratio <= PRINT_STEP_MAX_FRAC, ratio
+
+
+def airgap_trial_bounds(text, surface, nominal_lde, travel, *, rel=SAT_REL, n_expected=None):
+    """Per-trial bound hits of the air-gap compensator on ``Thickness <surface>:`` lines. Pure; ``None`` = unpairable.
+
+    The bound is around the PRE-RUN LDE thickness ``nominal_lde`` (measured), never the report's re-optimised
+    nominal: offset = value - nominal_lde. A trial is AT THE LIMIT when ``|offset| >= t(1-rel) - step`` on its side
+    (``t = travel``, ``step`` that value's half 6-significant-digit print step): a printed value may sit up to one step
+    from the true one, and "a trial at the limit fails" is the conservative reading. The engine does not hold the bound
+    (it overshoots), so any value at or past it is a hit. ``n_at_min`` / ``n_at_max`` / ``n_trials_at_bound`` all use
+    this widened rule; ``n_at_bound_by_print_step`` is the SUBSET of trials flagged only because of the widening
+    (strictly inside ``t(1-rel)``). When ``step / t`` for the run exceeds ``PRINT_STEP_MAX_FRAC`` (decided once from the
+    LDE thickness and the travel) the counts are ``None`` and ``reason`` is ``print_resolution``. Returns::
+
+        {"n_trials", "values", "minimum", "maximum", "overshoot",       # absolute thickness; overshoot >= 0
+         "n_at_min", "n_at_max", "n_trials_at_bound", "n_at_bound_by_print_step", "at_bound",
+         "print_ratio", "reason"}
+    """
+    series = mc_trial_series(text, {("T", int(surface))}, n_expected=n_expected)
+    if series is None:
+        return None
+    values = [t[("T", int(surface))] for t in series]
+    decidable, ratio = airgap_print_decidable(nominal_lde, travel)
+    out = {"n_trials": len(values), "values": values, "minimum": min(values), "maximum": max(values),
+           "overshoot": max(0.0, max(abs(v - nominal_lde) for v in values) - float(travel)),
+           "n_at_min": None, "n_at_max": None, "n_trials_at_bound": None, "n_at_bound_by_print_step": None,
+           "at_bound": None, "print_ratio": ratio, "reason": None if decidable else "print_resolution"}
+    if not decidable:
+        return out
+    th = float(travel) * (1.0 - rel)
+    n_min = n_max = n_step = 0
+    flags = []
+    for v in values:
+        off, step = v - float(nominal_lde), _print_step(v)
+        at_min, at_max = off <= -th + step, off >= th - step
+        n_step += (at_min and off > -th) or (at_max and off < th)
+        n_min += at_min
+        n_max += at_max
+        flags.append(bool(at_min or at_max))
+    out.update(n_at_min=n_min, n_at_max=n_max, n_trials_at_bound=sum(flags), n_at_bound_by_print_step=n_step,
+               at_bound=flags)
+    return out
+
+
+def cpar_saturation_from_trials(text, cb1, effective, *, n_expected=None):
+    """``cpar_saturation`` for a GAP run: the per-axis extrema come from the per-trial CPAR lines, not a statistics block.
+
+    With an air-gap COMP in the run the engine prints each statistics block's Nominal from another compensator and folds
+    it into Minimum / Maximum (measured: Par 2 printed 0.479346 on a +-0.05 push), so ``cpar_saturation`` over the
+    blocks would echo a wrong maximum. This feeds ``cpar_saturation`` the same rule over blocks built from the
+    per-trial values; an unpairable report gives ``None`` extrema and ``saturated: None``.
+    """
+    pars = sorted(effective)
+    series = mc_trial_series(text, {("P", int(cb1), p) for p in pars}, n_expected=n_expected)
+    blocks = []
+    for p in pars:
+        vals = None if series is None else [t[("P", int(cb1), p)] for t in series]
+        blocks.append({"label": f"Parameter {p} on surface {int(cb1)}",
+                       "minimum": None if vals is None else min(vals), "maximum": None if vals is None else max(vals)})
+    return cpar_saturation(blocks, cb1, effective)
+
+
+def airgap_nominal(text, surface, nominal_lde, travel, overshoot=0.0):
+    """``(re-optimised nominal gap, None)`` or ``(None, reason)`` from the statistics blocks' Nominal lines.
+
+    Measured: with a gap COMP the engine prints the blocks in one order and the Nominal lines in the HEADER order, so the
+    i-th printed Nominal belongs to the i-th header compensator. Served only when the header and the blocks name the same
+    compensators and the value is plausible: within ``2 * travel + overshoot`` of the LDE value (the travel's span plus
+    the observed overshoot, capped at one travel so a population far from the LDE value cannot widen the window; a
+    nominal may land past its own travel, measured: -0.023 on +-0.02). Otherwise ``None`` and a
+    reason: ``no_monte_carlo_section`` / ``gap_not_in_header`` / ``blocks_unpaired`` / ``nominal_missing`` /
+    ``nominal_implausible``.
+    """
+    start = text.find("Monte Carlo Analysis:")
+    if start < 0:
+        return None, "no_monte_carlo_section"
+    label = f"Thickness {int(surface)}"
+    header = parse_compensator_header(text)
+    blocks = parse_compensator_statistics(text[start:])
+    if label not in header:
+        return None, "gap_not_in_header"
+    if len(blocks) != len(header) or sorted(b["label"] for b in blocks) != sorted(header):
+        return None, "blocks_unpaired"
+    nominal = blocks[header.index(label)]["nominal"]
+    if nominal is None:
+        return None, "nominal_missing"
+    if abs(nominal - float(nominal_lde)) > 2.0 * float(travel) + min(max(float(overshoot), 0.0), float(travel)):
+        return None, "nominal_implausible"
+    return nominal, None
+
+
+def comp_rows(rows):
+    """``[{surface, code, min, max}]`` for every COMP row of ``read_tde_rows`` output (``_comp_bounds`` reads only the first)."""
+    out = []
+    for r in rows:
+        if r.get("type") == "COMP":
+            by = _row_cells_by_header(r)
+            out.append({"surface": by.get("Surf"), "code": by.get("Code"), "min": by.get("Min"), "max": by.get("Max")})
+    return out
+
+
+def verify_airgap_row(rows, surface, travel, back_surface):
+    """Prove the TDE holds the wizard's back COMP plus ONE air-gap COMP, both Code 0, the gap's ``(Min, Max)`` the travel.
+
+    ``rows`` is ``read_tde_rows`` output read AFTER the gap row was added. EXACTLY two COMP rows: one on ``back_surface``
+    and one on ``surface`` (a gap on the back surface is a duplicate and fails; so is any third row), Code 0 each, the gap's row
+    ``(-travel, +travel)`` at 15 significant digits. Returns the effective travel (the read-back ``Max``). Anything else
+    raises ``ToleranceError(family="tolerancing_run", reason="airgap_not_written")``: nothing has been run yet.
+    ``check_wizard_rows`` keeps its exactly-one-COMP rule for the wizard's own rows: it runs BEFORE this row exists.
+    """
+    def _fail(why):
+        raise ToleranceError(f"the air-gap COMP row did not read back as authored ({why}); nothing was run",
+                             family="tolerancing_run", reason="airgap_not_written")
+
+    comps = comp_rows(rows)
+    if sorted(c["surface"] if _is_int(c["surface"]) else -1 for c in comps) != sorted([int(back_surface), int(surface)]):
+        _fail(f"the editor holds {len(comps)} COMP rows on surfaces {[c['surface'] for c in comps]}, expected exactly two: "
+              f"the back-focus gap {int(back_surface)} and the air gap {int(surface)}")
+    if any(c["code"] != 0 for c in comps):
+        _fail(f"a COMP row carries Code {[c['code'] for c in comps]}, expected 0")
+    gap = next(c for c in comps if c["surface"] == int(surface))
+    want = float("%.15g" % float(travel))
+    lo, hi = gap["min"], gap["max"]
+    if not (isinstance(lo, float) and isinstance(hi, float)
+            and float("%.15g" % lo) == -want and float("%.15g" % hi) == want):
+        _fail(f"the gap COMP reads back ({lo!r}, {hi!r}), expected ({-want!r}, {want!r})")
+    return float(hi)
 
 
 def parse_comp_values(text, back_surface):

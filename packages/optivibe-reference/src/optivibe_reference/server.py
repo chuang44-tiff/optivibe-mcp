@@ -527,13 +527,22 @@ class Dispatcher:
                 error_family = self._classify(exc)
             except Exception:  # noqa: BLE001 — classification must not escape
                 error_family = "internal"
-            return {
+            env = {
                 "ok": False,
                 "tool": tool_name,
                 "result": None,
                 "error": _safe_error_text(exc),
                 "error_family": error_family,
             }
+            try:  #: a domain error's extra fields, never overwriting the five above
+                extra = getattr(exc, "envelope_extra", None) if isinstance(exc, ReferenceLayerError) else None
+                if isinstance(extra, dict):
+                    for key, value in extra.items():
+                        if isinstance(key, str) and key not in env:
+                            env[key] = value
+            except Exception:  # noqa: BLE001 — the merge must not escape dispatch
+                pass
+            return env
 
     @staticmethod
     def _classify(exc):

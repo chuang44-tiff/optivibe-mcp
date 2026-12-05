@@ -52,8 +52,13 @@ when it adds nothing: the optical values (nd, vd, pg_f, and the ``pg_f_anomaly``
 them) match within the identity tolerance, and every other listed value other than ``catalog`` plus
 the stored transmission data is equal; otherwise both stay. The kept row's ``pg_f_anomaly`` is its
 own. Two nulls are equal, a null against a known value differs. ``matched`` counts
-the rows after removal, ``duplicates_removed`` the rows removed; ``left_out``, ``screened_out``
-and ``unknown_kept`` count before removal. ``dedupe=False`` lists every copy.
+the rows after removal, ``duplicates_removed`` the rows removed; ``left_out``, ``screened_out``,
+``unknown_kept`` and ``unknown_dropped`` count before removal. ``dedupe=False`` lists every copy.
+
+THERMAL COLUMNS: ``dndt`` and ``gamma`` (1e-6 /K, relative to air at 20 C, at ``thermal_wavelength``
+micrometres, default the d line) are computed per row in Python from the stored TD line (``glass_thermal``), so their
+windows and sorts run in Python after the SQL fetch: windows before the kind and opt-in screens, the sort before copy
+removal (the first copy in sort order is kept). A None value never matches a window and sorts last.
 
 An empty result over a WELL-FORMED window is ``ok: True`` with an empty
 ``candidates`` list — a valid window can legitimately match nothing.
@@ -63,6 +68,8 @@ import json
 import math
 
 from ..errors import ToolParamError
+from ..glass_dispersion import LINE_d
+from ..glass_thermal import thermal_columns
 from ..server import ToolSpec
 from ._glass_common import _same_physical_glass, check_catalogs_exist, normalize_catalogs
 from ._glass_kind import material_kind, parse_exclude
@@ -130,7 +137,9 @@ _WINDOW_FIELDS = (
 
 # The caller may order the matches by any window field.
 # The SQL column comes from this fixed tuple, never from the caller's text.
-_SORT_FIELDS = ("vd", "nd", "pg_f", "pg_f_anomaly")
+_SORT_FIELDS = ("vd", "nd", "pg_f", "pg_f_anomaly", "dndt", "gamma")
+# Computed in Python per row: windows and sorts on these run after the SQL fetch.
+_THERMAL_FIELDS = ("dndt", "gamma")
 _REFUSED_SORT_MSG = (
     "sort=delta_pg_f is refused: delta_pg_f is unvalidated .agf vendor data. "
     "sort=pg_f_anomaly ranks on the computed pg_f minus the normal line; "
@@ -143,11 +152,13 @@ _ORDERS = ("ascending", "descending")
 def _resolve_sort(params):
     """Resolve ``(sort, order)``; default ``("vd", "ascending")``, the order of a call without ``sort``."""
     sort = params.get("sort", _DEFAULT_SORT)
+    accepted = {"accepted_sorts": list(_SORT_FIELDS)}  #: the keys as data, not only prose
     if sort == "delta_pg_f":
-        raise ToolParamError(_REFUSED_SORT_MSG)
+        raise ToolParamError(_REFUSED_SORT_MSG, envelope_extra=accepted)
     if not isinstance(sort, str) or sort not in _SORT_FIELDS:
         raise ToolParamError(
-            f"'sort' must be one of {', '.join(_SORT_FIELDS)}; got {sort!r}"
+            f"'sort' must be one of {', '.join(_SORT_FIELDS)}; got {sort!r}",
+            envelope_extra=accepted,
         )
     order = params.get("order", "ascending")
     if not isinstance(order, str) or order not in _ORDERS:
@@ -189,11 +200,11 @@ def _remove_copies(rows):
 
     A row is a copy of a kept row of the same name when ``_same_physical_glass`` says so AND its
     every other served column and the stored transmission data equal the kept row's (two nulls are
-    equal, a null against a known value is not). ``also_in[i]`` lists the catalogs removed into ``kept[i]``, in the order met.
+    equal, a null against a known value is not); the stored TD line is compared too. ``also_in[i]`` lists the catalogs removed into ``kept[i]``, in the order met.
     """
     col = _RESULT_COLUMNS.index
     key = lambda r: (r[0], r[1], r[col("vd")], r[col("pg_f")], r[col("nd")])   # noqa: E731
-    same_data = [col(c) for c in _COPY_COLUMNS] + [-1]    # -1: the fetched "it" transmission data
+    same_data = [col(c) for c in _COPY_COLUMNS] + [-2, -1]   # the fetched "td" and "it" data
     same = lambda a, b: all(a[i] == b[i] for i in same_data)   # noqa: E731
     kept, also_in, by_name, removed = [], [], {}, 0
     for r in rows:
@@ -269,8 +280,66 @@ def _collect_windows(params):
     return clauses, sql_params, queried_fields
 
 
+def _collect_thermal_windows(params):
+    """Validate the ``dndt_`` / ``gamma_`` bounds; return ``(tests, queried)``, tests = ``(field, lo, hi)``."""
+    tests, queried = [], []
+    for field in _THERMAL_FIELDS:
+        min_key, max_key = f"{field}_min", f"{field}_max"
+        if min_key not in params and max_key not in params:
+            continue
+        lo = _validate_bound(min_key, params[min_key]) if min_key in params else None
+        hi = _validate_bound(max_key, params[max_key]) if max_key in params else None
+        if lo is not None and hi is not None and lo > hi:
+            raise ToolParamError(f"'{min_key}' ({lo}) must be <= '{max_key}' ({hi})")
+        tests.append((field, lo, hi))
+        queried.append(field)
+    return tests, queried
+
+
+def _resolve_thermal_wavelength(params):
+    """The wavelength (um) dndt and gamma are stated at; default the d line."""
+    if "thermal_wavelength" not in params:
+        return LINE_d
+    lam = _validate_bound("thermal_wavelength", params["thermal_wavelength"])
+    if lam <= 0:
+        raise ToolParamError("'thermal_wavelength' must be > 0 (micrometres)")
+    return lam
+
+
+def _thermal(row, lam):
+    """``{"dndt", "gamma"}`` of a fetched row (columns ..., cd, td, it)."""
+    col = _RESULT_COLUMNS.index
+    cd = json.loads(row[-3]) if row[-3] else []
+    td = json.loads(row[-2]) if row[-2] else None
+    dndt, gamma = thermal_columns(row[col("formula")], cd, td, row[col("tce")],
+                                  row[col("min_wave")], row[col("max_wave")], lam)
+    return {"dndt": dndt, "gamma": gamma}
+
+
+def _in_window(value, lo, hi):
+    return value is not None and (lo is None or value >= lo) and (hi is None or value <= hi)
+
+
 def _row_to_dict(row):
     return dict(zip(_RESULT_COLUMNS, row))
+
+
+# Rows are served as lists under one ``columns`` header, and floats are rounded to
+# the catalog's own precision. Rounding happens at serve time only: every window, sort and copy test above ran on
+# the raw values.
+_SERVED_COLUMNS = _RESULT_COLUMNS[:-1] + ("also_in", "transmission", "dndt", "gamma", "pg_f_anomaly")
+_SERVED_DECIMALS = {"nd": 6, "vd": 2, "pg_f": 4, "delta_pg_f": 4, "pg_f_anomaly": 4,
+                    "tce": 2, "dndt": 2, "gamma": 2, "transmission": 3}
+
+
+def _served(key, value):
+    places = _SERVED_DECIMALS.get(key)
+    return round(value, places) if places is not None and isinstance(value, float) else value
+
+
+def candidate_dicts(result):
+    """The served ``candidates`` as one dict per glass, keyed by ``result["columns"]`` (for in-process callers)."""
+    return [dict(zip(result["columns"], row)) for row in result["candidates"]]
 
 
 def _transmission(it_json, wavelength):
@@ -287,6 +356,19 @@ def _transmission(it_json, wavelength):
         return round(t1, 4)
     w0, t0 = pts[i - 1]
     return round(t0 + (t1 - t0) * (wavelength - w0) / (w1 - w0), 4)
+
+
+_UNKNOWN_TRANSMISSION = ("keep", "drop")
+
+
+def _resolve_unknown_transmission(params, wavelength):
+    """: ``unknown_transmission`` = keep (default) or drop; drop needs transmission_wavelength."""
+    mode = params.get("unknown_transmission", "keep")
+    if not isinstance(mode, str) or mode not in _UNKNOWN_TRANSMISSION:
+        raise ToolParamError(f"'unknown_transmission' must be keep or drop; got {mode!r}")
+    if mode == "drop" and wavelength is None:
+        raise ToolParamError("'unknown_transmission' needs 'transmission_wavelength'")
+    return mode == "drop"
 
 
 def _resolve_buildability(params):
@@ -329,11 +411,15 @@ def find_glasses(db_conn, params):
     dedupe = _resolve_dedupe(params)
     sort, order = _resolve_sort(params)
     clauses, sql_params, queried_fields = _collect_windows(params)
+    thermal_tests, thermal_queried = _collect_thermal_windows(params)
+    queried_fields += thermal_queried
+    th_wave = _resolve_thermal_wavelength(params)
     rules, t_wave = _resolve_buildability(params)
+    drop_unknown_t = _resolve_unknown_transmission(params, t_wave)
 
     if not queried_fields:
         raise ToolParamError(
-            "give at least one of vd_/pg_f_/nd_/delta_pg_f_/pg_f_anomaly_ window bounds"
+            "give at least one of vd_/pg_f_/nd_/delta_pg_f_/pg_f_anomaly_/dndt_/gamma_ window bounds"
         )
 
     check_catalogs_exist(db_conn, catalogs)
@@ -346,23 +432,26 @@ def find_glasses(db_conn, params):
         where_parts.append(f"LOWER(catalog) IN ({marks})")
         sql_params.extend(c.lower() for c in catalogs)
 
-    where_sql = " AND ".join(where_parts)
+    where_sql = " AND ".join(where_parts) or "1"
     # Fetch every match (the kind of a row is decided in Python, so the count of rows
     # left out covers the whole match set), ordered by the sort field (vd by default, a
     # stable key for crown/flint scanning; a null field last in either direction) with
     # catalog and name as tiebreakers for determinism.
-    cols = ", ".join(_RESULT_COLUMNS + ("it",))   # "it": fetched, never returned
+    cols = ", ".join(_RESULT_COLUMNS + ("cd", "td", "it"))   # fetched, never returned; "it" stays last
     direction = " DESC" if order == "descending" else ""
-    sql = (
-        f"SELECT {cols} FROM {_FROM} WHERE {where_sql} "
-        f"ORDER BY {sort} IS NULL, {sort}{direction}, catalog, name"
-    )
+    order_sql = ("catalog, name" if sort in _THERMAL_FIELDS
+                 else f"{sort} IS NULL, {sort}{direction}, catalog, name")
+    sql = f"SELECT {cols} FROM {_FROM} WHERE {where_sql} ORDER BY {order_sql}"
     all_rows = db_conn.execute(sql, sql_params).fetchall()
+    thermal = {r[:2]: _thermal(r, th_wave) for r in all_rows}   # keyed by (catalog, name), the primary key
+    if thermal_tests:
+        all_rows = [r for r in all_rows
+                    if all(_in_window(thermal[r[:2]][f], lo, hi) for f, lo, hi in thermal_tests)]
 
     rows = []
     left_out_kinds = {}
     unclassified = 0
-    screened_out = unknown_kept = 0
+    screened_out = unknown_kept = unknown_dropped = 0
     for r in all_rows:
         kind = material_kind(r[0], r[1])
         if kind in excluded:
@@ -376,9 +465,19 @@ def find_glasses(db_conn, params):
             if any(v is not None and not ok(v) for v, ok in vals):
                 screened_out += 1
                 continue
+            if drop_unknown_t and _transmission(r[-1], t_wave) is None:
+                unknown_dropped += 1
+                continue
             unknown_kept += any(v is None for v, _ in vals)
+        elif drop_unknown_t and _transmission(r[-1], t_wave) is None:
+            unknown_dropped += 1
+            continue
         rows.append(r)
 
+    if sort in _THERMAL_FIELDS:
+        # catalog, name order is already in place (SQL); a stable sort keeps it as the tiebreaker.
+        sign = -1.0 if order == "descending" else 1.0
+        rows.sort(key=lambda r: (thermal[r[:2]][sort] is None, sign * (thermal[r[:2]][sort] or 0.0)))
     # Copy removal runs after the kind and opt-in screens and BEFORE the limit.
     if dedupe:
         rows, also_in, duplicates_removed = _remove_copies(rows)
@@ -392,11 +491,13 @@ def find_glasses(db_conn, params):
         anomaly = cand.pop("pg_f_anomaly")
         cand["also_in"] = others
         cand["transmission"] = None if t_wave is None else _transmission(r[-1], t_wave)
+        cand.update(thermal[r[:2]])
         cand["pg_f_anomaly"] = anomaly
 
     result = {
         "ok": True,
-        "candidates": candidates,
+        "columns": list(_SERVED_COLUMNS),
+        "candidates": [[_served(k, c[k]) for k in _SERVED_COLUMNS] for c in candidates],
         "candidate_count": len(candidates),
         "matched": matched,
         "duplicates_removed": duplicates_removed,
@@ -406,6 +507,7 @@ def find_glasses(db_conn, params):
         "order": order,
         "match_kind": "range",
         "queried_fields": queried_fields,
+        "thermal_wavelength": th_wave,
         "left_out": sum(left_out_kinds.values()),
         "normal_line": dict(_NORMAL_LINE),
     }
@@ -421,6 +523,8 @@ def find_glasses(db_conn, params):
         result["screened_out"] = screened_out
     if unknown_kept:
         result["unknown_kept"] = unknown_kept
+    if drop_unknown_t:
+        result["unknown_dropped"] = unknown_dropped
     if "delta_pg_f" in queried_fields:
         # Flag the caveat: delta_pg_f is raw, unvalidated .agf data.
         result["delta_pg_f_unvalidated"] = True
@@ -447,20 +551,26 @@ FIND_GLASSES_SPEC = ToolSpec(
         "known non-lens kinds are left out: exclude lists the kinds to leave out "
         "(liquid, adhesive, plastic, gas, birefringent, other), the result counts "
         "them in left_out, and exclude=\"\" searches every row. "
-        "Matches are ordered by sort (vd, nd, pg_f or pg_f_anomaly; default vd, "
+        "Matches are ordered by sort (vd, nd, pg_f, pg_f_anomaly, dndt or gamma; default vd, "
         "order=descending reverses; delta_pg_f is a window, never a sort; pg_f_anomaly ranks by pg_f minus the normal line "
         "0.6438 - 0.001682*vd, null when either is null, window pg_f_anomaly_min/max; a "
         "truncated list carries truncated_note saying what is hidden and how to see it) and cut at limit; matched counts the glasses in the "
-        "window that are not left out, after copies are removed (left_out, screened_out and unknown_kept count before removal), so truncated means only the first limit of matched are listed. Gotcha: a glass whose computed "
+        "window that are not left out, after copies are removed (left_out, screened_out, unknown_kept and unknown_dropped count before removal), so truncated means only the first limit of matched are listed. Gotcha: a glass whose computed "
         "field is out-of-band (null) never matches that window, and the delta-Pg,F "
         "bounds are raw manufacturer data (unvalidated); a stored delta-Pg,F beyond "
-        "+-0.1 reads as null. Every candidate also carries status (standard, preferred, "
+        "+-0.1 reads as null. Each candidate is a list in the order of columns, values rounded to "
+        "catalog precision; besides the optics it carries status (standard, preferred, "
         "obsolete, special, melt), relative_cost, climate, stain, acid, tce and transmission "
         "(internal, 10 mm path, at transmission_wavelength in micrometres, else null). "
+        "dndt and gamma=dndt/(n-1)-tce (1e-6/K, relative to air at 20 C, at thermal_wavelength um, "
+        "default d line; null with no catalog dn/dT data) also window by dndt_/gamma_min/max. "
         "Opt-in filters, none applied by default: status (comma list), max_relative_cost, "
         "max_climate, max_stain, min_transmission (needs transmission_wavelength); a glass "
         "whose value is unknown is kept and counted in unknown_kept, screened_out counts "
-        "the rest, and the thresholds are the caller's. "
+        "the rest, and the thresholds are the caller's. unknown_transmission=drop (needs "
+        "transmission_wavelength) instead leaves out a glass with no transmission data at that "
+        "wavelength and counts it in unknown_dropped; below about 0.33 um most catalog glasses have "
+        "none, the generic MISC/INFRARED F_SILICA and CAF2 included (their vendor grades have data). "
         "One glass that several catalogs carry (same name, same optics) is listed once and "
         "the kept row names the other catalogs in also_in; a copy is removed only when "
         "its optical values (nd, vd, pg_f and the pg_f_anomaly computed from them) match "
@@ -483,7 +593,10 @@ FIND_GLASSES_SPEC = ToolSpec(
         "pg_f_anomaly_min": "number", "pg_f_anomaly_max": "number",
         "status": "string", "max_relative_cost": "number", "max_climate": "number",
         "max_stain": "number", "min_transmission": "number",
-        "transmission_wavelength": "number",
+        "transmission_wavelength": "number", "unknown_transmission": "string",
+        "dndt_min": "number", "dndt_max": "number",
+        "gamma_min": "number", "gamma_max": "number",
+        "thermal_wavelength": "number",
     },
 )
 

@@ -34,7 +34,8 @@ Get the list from the user. Formats:
 For each design in sequence:
 
 1. Load it (or skip if "current").
-2. Read system info — EFL, F-number, total track, element count.
+2. Read EFL, F-number and total track (`get_first_order`) and the surface and field counts
+   (`get_system_info`).
 3. Pull RMS spot for all fields.
 4. Pull MTF at a representative frequency for all fields.
 5. Record the results, move to the next design.
@@ -47,9 +48,8 @@ invites an asymmetric comparison.
 (index 0) is the **diffraction limit**, not a field, when the result reports
 `diffraction_limit_shown` true — it is the same curve for both designs and comparing it
 tells you nothing. When `diffraction_limit_shown` is false, series 0 is the first field;
-when it is null, do not map the series by position at all. Count the series against the field
-count before you map them: with 3 fields you get 4 series, with 4 fields you get 5.
-On-axis is series **1**, and the last series is the corner. Two designs with
+when it is null, do not map the series by position at all; the series count alone is not proof.
+With the limit shown, on-axis is series **1**, and the last series is the corner. Two designs with
 different field counts have different series counts — map each one separately.
 
 **Important:** save the current design FIRST if it has unsaved changes, so it can

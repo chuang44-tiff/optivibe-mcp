@@ -75,6 +75,67 @@ def _read_config_state(system):
     return active, n_configs, mce_rows
 
 
+def _find_boundary_row(resolved):
+    """The LAST ok snapshot row naming ``resolved`` in its folder's manifest, else ``None``.
+
+    Matches by normcased basename; skips event rows
+    (audit / judgment / promote) and failed rows. A missing or unreadable manifest -> None.
+    """
+    import json
+    manifest = os.path.join(os.path.dirname(resolved), "manifest.jsonl")
+    if not os.path.isfile(manifest):
+        return None
+    want = os.path.normcase(os.path.basename(resolved))
+    found = None
+    try:
+        with open(manifest, "r", encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict) or "event" in row or row.get("ok") is not True:
+                    continue
+                name = row.get("filename")
+                if (isinstance(name, str) and os.path.normcase(os.path.basename(name)) == want
+                        and isinstance(row.get("meta"), dict)):
+                    found = row
+    except (OSError, ValueError):  # an unreadable manifest is silently skipped
+        return None
+    return found
+
+
+def _restore_wizard_boundary(session, system, resolved):
+    """Restore the stored wizard boundary after a load. NEVER raises.
+
+    Returns ``None`` (no row / no stored boundary / unreadable manifest: today's behaviour),
+    ``(True, None)`` (restored) or ``(False, reason)`` (a boundary was stored but the live
+    merit does not match it, so it stays deleted).
+    """
+    try:
+        row = _find_boundary_row(resolved)
+        stored = row.get("meta", {}).get("wizard_boundary") if row else None
+        if not isinstance(stored, dict):
+            return None
+        b, sig, n_cfg = stored.get("B"), stored.get("sig_hash"), stored.get("n_configs")
+        if not isinstance(b, int) or b <= 1 or not isinstance(sig, str):
+            return (False, "the stored boundary is malformed")
+        from . import _config_common as _ccfg
+        from .optimize_merit import _wizard_sig
+        mfe = system.MFE
+        n_live = int(mfe.NumberOfOperands)
+        if b > n_live:
+            return (False, f"the stored boundary covers {b} rows but the loaded merit has {n_live}")
+        if n_cfg != _ccfg.safe_number_of_configurations(system):
+            return (False, "the configuration count differs from the one stored with the file")
+        if _wizard_sig(mfe, b) != sig:
+            return (False, f"rows 1..{b} of the loaded merit differ from the stored wizard block")
+        session._merit_wizard_boundary = {"B": b, "sig_hash": sig, "n_configs": n_cfg}
+        return (True, None)
+    except Exception as exc:  # noqa: BLE001 — a restore fault never fails a verified load
+        return (False, f"the boundary check could not run ({type(exc).__name__})")
+
+
 def _coerce_pin_config(value):
     """Coerce ``pin_config`` to an exact int >= 1; reject bool / non-integral / < 1.
 
@@ -551,6 +612,13 @@ def load_design(session, params):
         }
         if settle_warning is not None:
             result["settle_warning"] = settle_warning
+        # Restore the stored wizard boundary when the file's
+        # manifest row carries one and the loaded merit still matches it.
+        restored = _restore_wizard_boundary(session, system, resolved)
+        if restored is not None:
+            result["wizard_boundary_restored"] = restored[0]
+            if restored[1] is not None:
+                result["wizard_boundary_reason"] = restored[1]
         if n_inherited is None:
             result["inherited_variables_warning"] = (
                 "could not enumerate the inherited optimizer variables after the load "

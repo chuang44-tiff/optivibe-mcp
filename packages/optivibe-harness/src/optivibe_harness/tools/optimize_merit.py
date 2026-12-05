@@ -136,6 +136,50 @@ def _read_mtf_field_cell(op):
         return None
 
 
+# The REAL-RAY operands that select their surface by a ``Surf``
+# cell. The set is NOT hand-listed: it is the harness's curated ray-trace operand set
+# (``_oc._RAY_TRACE_OPERANDS``) intersected, per row, with the LIVE param signature (a
+# ``Surf`` header present). REAX/REAY are the common cases. A ray operand with no ``Surf``
+# cell (TRAC, OPDX, ...) is outside it, as is every non-ray operand (EFFL, MNCA, ...).
+_SURF_HEADER = "Surf"
+
+
+def _real_ray_surf_cell(op, operand_token, cell_params):
+    """: the live ``Surf`` param info of a real-ray row, or ``None``.
+
+    ``None`` unless the row's live type is in the ray-operand set AND its live param map
+    carries a ``Surf`` header. Returns ``(info, supplied)``: ``info`` is the
+    ``read_param_map`` entry (``col``/``kind``/``value``), ``supplied`` is whether the
+    caller's params named ``Surf`` (unbound ``dict.__contains__``, so ``Surf=0`` and
+    ``Surf=True`` are 'supplied' and keep today's behaviour). Raises ``SurfaceWriteError``
+    on a cell-read firewall fault (the caller reaps the row). The token pre-gate keeps every
+    non-ray add free of any new engine read.
+    """
+    try:
+        live_type = _oc._base_token(op.TypeName)
+    except Exception:  # noqa: BLE001 — unreadable live type -> fall back to the caller's token
+        live_type = operand_token
+    if live_type not in _oc._RAY_TRACE_OPERANDS:
+        return None
+    info = _mc.read_param_map(op).get(_SURF_HEADER)
+    if info is None:
+        return None
+    supplied = isinstance(cell_params, dict) and dict.__contains__(cell_params, _SURF_HEADER)
+    return info, supplied
+
+
+def _read_surf_echo(op):
+    """: the ``Surf`` cell value READ BACK off the row (not echoed from params).
+
+    ``None`` on any fault: a best-effort disclosure after the author already succeeded.
+    """
+    try:
+        info = _mc.read_param_map(op).get(_SURF_HEADER)
+        return None if info is None else int(info["value"])
+    except Exception:  # noqa: BLE001 — a degraded read -> no echo
+        return None
+
+
 def _reap_leading_conf_to(mfe, count_before):
     """Reap LEADING ``CONF`` rows while ``NumberOfOperands > count_before`` (bounded).
 
@@ -2225,6 +2269,17 @@ def build_merit(session, params):
             mce_thic_key = _per_config_thic_floor_key(
                 _MCE_THIC_FLOOR_WEIGHT, _n_rw, _rw_surfs, _unfloored, _rw_failed, _rw_fault
             )
+            # The reweight changed the floor rows' weights, so the
+            # merit read at the wizard step predates it (measured: build_merit echoed
+            # 0.0974508, the next dry_run read 0.0123359). RE-READ THE MERIT ONLY: the
+            # reweight adds no rows, so the count is unchanged (and a count throw must not skip
+            # the merit read). THROW-GUARDED like the ETGT/GRIN re-reads: a throw keeps the
+            # best-known (pre-reweight) echo. Only when a weight actually changed.
+            if _n_rw > 0:
+                try:
+                    merit = mfe.CalculateMeritFunction()
+                except Exception:  # noqa: BLE001 — NEVER raises: keep the best-known echo
+                    pass
 
     # GRIN §3.4: author the per-point index-range floor per GRIN surface
     # (single-config only), BEFORE the ``result`` assembly + the boundary store so ``B`` and
@@ -2466,6 +2521,23 @@ def build_merit(session, params):
     if grin_warning:
         result["grin_floor_warning"] = grin_warning
 
+    # A merit air floor below the promote gate's air floor builds
+    # a lens ``promote_best`` will refuse at the end (measured: min_air 0 kept six 0.05 mm
+    # gaps). WARN, never refuse: min_air 0 is legitimate for a cemented or contact design.
+    # The promote floor is read from the gate's own resolver, never a copy of the number.
+    from . import clearance as _clearance_floor
+    promote_air_floor = _clearance_floor.resolve_floors({})[0]
+    if min_air < promote_air_floor:
+        air_warn = (
+            f"min_air={min_air} is below the promote gate's air floor "
+            f"{promote_air_floor}: promote_best / save_candidate refuse a lens with an "
+            f"air gap under {promote_air_floor}, so an air gap this merit allows (down to "
+            f"{min_air}) would be refused at promote. Fine for a cemented or contact "
+            "design; otherwise raise min_air"
+        )
+        existing = result.get("warning")
+        result["warning"] = f"{existing}; {air_warn}" if existing else air_warn
+
     if conf_guard is not None:
         result["merit_conf_guard"] = conf_guard
 
@@ -2490,14 +2562,23 @@ def _wizard_sig(mfe, count):
     throw (the caller THROW-guards it: at store time a fingerprint failure leaves the
     prior boundary; at preserve time it refuses rather than mis-slicing).
     """
-    joined = "\n".join(
+    return _sig_of_tokens(
         # ROUND-10a P-4 -- base slot. ``str.join`` accepts a ``str`` SUBCLASS verbatim,
         # so a lying token would be fingerprinted as itself and the staleness sha1 --
         # the guard that refuses a mis-slicing ``preserve_custom`` rebuild -- would
         # agree with it.
         _oc._base_token(mfe.GetOperandAt(i).TypeName) for i in range(1, count + 1)
     )
-    return hashlib.sha1(joined.encode()).hexdigest()
+
+
+def _sig_of_tokens(tokens):
+    """sha1 hex of an ordered iterable of operand type tokens (the ONE formula).
+
+    Factored out of ``_wizard_sig`` so ``dump_merit_function`` can
+    test a stored boundary against rows it has already read, with the SAME formula and no
+    second engine read.
+    """
+    return hashlib.sha1("\n".join(tokens).encode()).hexdigest()
 
 
 def _store_wizard_boundary(session, mfe, n_configs):
@@ -2887,7 +2968,10 @@ def _preserve_custom_rebuild(session, params):
             f"merit is non-empty ({n_live} operands) — the custom rows cannot be "
             "identified without a boundary. Run build_merit once WITHOUT preserve_custom "
             "to store the boundary then preserve next time, or serialize_merit the whole "
-            "merit to keep everything.",
+            "merit to keep everything. "
+            "A design loaded from a file that save_snapshot or "
+            "save_candidate wrote before the boundary was stored has none: rebuild once "
+            "without preserve_custom.",
             no_boundary=True, live_operands=n_live, preserve_custom=True,
         )
 
@@ -3065,7 +3149,10 @@ def add_operand(session, params):
     the ``_lens_common`` firewall (a silent-no-op write -> ``SurfaceWriteError``).
 
     OPTIONAL ``params`` dict (additive, §3): omitting it is BYTE-IDENTICAL to
-    the original behavior (callers + the optimize loop untouched). With it, the
+    the original behavior (callers + the optimize loop untouched) -- EXCEPT for a
+    real-ray operand that selects its surface by a ``Surf``
+    cell (REAY/REAX, ...): with no ``Surf`` in ``params`` (or no ``params``) it is REFUSED
+    (``merit_param``), and an ok result echoes the row's ``surf``. With it, the
     freshly-typed operand's parameter cells are set type-aware via ``_merit_cells``
     (``Surf``/``Wave``/``Hx``/... keyed off the LIVE ``cell.Header``, read-back
     proven). All param NAMES are validated against the operand's live signature
@@ -3337,6 +3424,36 @@ def add_operand(session, params):
                 "add_operand", "merit_param", range_verdict["reason"], operand=operand
             )
 
+    # A real-ray row that selects its surface by a ``Surf`` cell
+    # (REAY/REAX, ...) and is authored with NO ``Surf`` reads surface 0 -- the object
+    # surface -- silently, and on an infinite-object system it dominates the merit (B9 run
+    # 2: 98.8 %). REFUSE (merit_param) and name the image surface. "Omits Surf" includes
+    # ``params`` absent altogether. An explicit ``Surf=0`` is a deliberate choice (finite
+    # object) and is accepted. Placed AFTER the range door and BEFORE ``apply_params``;
+    # outside the try (its AST test forbids a new engine read inside it).
+    # ZERO-NET-MUTATION, reap-proven, like the range door above.
+    surf_ray = None
+    try:
+        surf_ray = _real_ray_surf_cell(op, operand, cell_params)
+    except SurfaceWriteError:
+        _remove_orphan(mfe, op, operand_number, count_before=count_before,
+                       reap_bracket=cfg is not None)
+        raise
+    if surf_ray is not None and not surf_ray[1]:
+        _remove_orphan(mfe, op, operand_number, count_before=count_before,
+                       reap_bracket=cfg is not None)
+        image_surface = _oc._resolve_last_surface(system)
+        where = (f"the image surface is surface {image_surface}"
+                 if image_surface is not None else "pass the image surface number")
+        return _oc.error_envelope(
+            "add_operand", "merit_param",
+            f"operand {operand} selects its surface by the Surf cell, and params did not "
+            "set Surf, so the row would read surface 0 (the object surface) and can "
+            f"dominate the merit; pass params.Surf ({where}; an explicit Surf=0 is "
+            "accepted for a finite object)",
+            operand=operand,
+        )
+
     # A value-less CONTROL operand (CONF) reads a NON-FINITE
     # Target/Weight on a fresh author (the inf sentinel, probe PART A) — the numeric
     # read-back guard at the Target/Weight write below is SKIPPED and the proof is
@@ -3479,6 +3596,12 @@ def add_operand(session, params):
     # constraint, so this WARNS (a ``flags`` entry mirroring get_operand's density-unset
     # flag), it does NOT refuse (ok stays True). The read is best-effort (a degraded read
     # -> no disclosure, the author already succeeded).
+    # A real-ray row that selects its surface by a Surf cell
+    # discloses the surface it READS, read back off the Surf cell (not echoed from params).
+    if surf_ray is not None:
+        surf_read = _read_surf_echo(op)
+        if surf_read is not None:
+            result["surf"] = surf_read
     if _is_mtf_family(operand):
         mtf_field = _read_mtf_field_cell(op)
         if mtf_field is not None:
@@ -3579,12 +3702,104 @@ def dump_merit_function(session, params):
             }
         )
 
+    # The top-contributor header. ADDITIVE -- ``operands`` above
+    # is unchanged. A dominant bad row (two surface-0 REAY rows at 98.8 % in one run) is
+    # named here instead of hiding in a 445-row list.
+    top = _top_contributors(mfe, operands)
     return {
         "ok": True,
         "number_of_operands": number_of_operands,
         "merit": merit,
+        "top_contributors": top,
+        "merit_share_by_block": _merit_share_by_block(session, operands),
         "operands": operands,
     }
+
+
+# The header's bounds. At most 8 rows; the serialized header is
+# held under 1,500 characters (the /229 context budget) IN CODE, by rounding the
+# param floats and then dropping rows from the tail -- not only by a test.
+_TOP_CONTRIBUTORS_MAX_ROWS = 8
+_TOP_CONTRIBUTORS_MAX_CHARS = 1500
+_TOP_PARAM_DIGITS = 6
+
+
+def _contribution_sort_key(row):
+    """Largest contribution first; ``None`` / NaN sort last (None-safe)."""
+    c = row.get("contribution")
+    if not isinstance(c, (int, float)) or isinstance(c, bool) or c != c:
+        return (1, 0.0)
+    return (0, -float(c))
+
+
+def _row_params_for_header(mfe, number):
+    """The non-blank param cells of one MFE row as ``{Header: value}``, or ``None``.
+
+    "Non-default" is read as NON-BLANK (what ``_mc.read_param_map`` returns, the machinery
+    ``serialize_merit`` uses), NOT non-zero: a dominant REAY at ``Surf=0`` is the very case
+    this header exists to show, and a non-zero filter would hide its Surf. Floats are
+    rounded to bound the size. A read fault gives ``None`` (never kills the dump).
+    """
+    try:
+        pmap = _mc.read_param_map(mfe.GetOperandAt(number))
+        out = {}
+        for header, info in pmap.items():
+            value = info["value"]
+            if isinstance(value, float):
+                value = round(value, _TOP_PARAM_DIGITS)
+            out[header] = value
+        return out
+    except Exception:  # noqa: BLE001 — a degraded cell read -> params unavailable
+        return None
+
+
+def _top_contributors(mfe, operands):
+    """Up to 8 rows by contribution, largest first, with their param cells."""
+    import json
+
+    ranked = sorted(operands, key=_contribution_sort_key)[:_TOP_CONTRIBUTORS_MAX_ROWS]
+    rows = [
+        {
+            "number": r["number"],
+            "type": r["type"],
+            "contribution_pct": r["contribution"],
+            "params": _row_params_for_header(mfe, r["number"]),
+        }
+        for r in ranked
+    ]
+    while rows and len(json.dumps(rows)) >= _TOP_CONTRIBUTORS_MAX_CHARS:
+        rows.pop()
+    return rows
+
+
+def _merit_share_by_block(session, operands):
+    """``{wizard_block_pct, custom_tail_pct}`` of the merit, or ``None``.
+
+    ``None`` when no wizard boundary is stored, when the stored one fails the staleness
+    test ``preserve_custom`` uses (row count below B, or the first B type tokens no longer
+    hash to the stored fingerprint, same ``_sig_of_tokens`` formula), or when the total contribution is not positive.
+    """
+    try:
+        boundary = getattr(session, "_merit_wizard_boundary", None)
+        b = int(boundary["B"])   # a missing / non-mapping boundary raises -> None below
+        if b < 1 or b > len(operands):
+            return None
+        if _sig_of_tokens(r["type"] for r in operands[:b]) != boundary["sig_hash"]:
+            return None
+        contrib = [
+            float(r["contribution"]) if isinstance(r["contribution"], (int, float))
+            and r["contribution"] == r["contribution"] else 0.0
+            for r in operands
+        ]
+        total = sum(contrib)
+        if not total > 0:
+            return None
+        return {
+            "wizard_block_pct": round(100.0 * sum(contrib[:b]) / total, 4),
+            "custom_tail_pct": round(100.0 * sum(contrib[b:]) / total, 4),
+        }
+    except Exception:  # noqa: BLE001 — a malformed stored boundary -> no share
+        return None
 
 
 def _safe_read_float(op, attr):
@@ -3900,6 +4115,9 @@ ADD_OPERAND_SPEC = ToolSpec(
         "reads back as its 15-significant-figure rendering; where in the round trip "
         "the digits go is not isolated, and Weight was not measured. The envelope's "
         "readback_precision reports this OBSERVED Target read-back precision. "
+        "A real-ray operand that selects its surface by a Surf cell (REAY, REAX, ...) is refused "
+        "when params omit Surf (it would read the object surface 0; the message names the image "
+        "surface); its ok result echoes the surface it reads as surf. "
         "See add_math_constraint, apply_merit_recipe, build_merit, get_mtf."
     ),
 )
@@ -3910,7 +4128,10 @@ DUMP_MERIT_FUNCTION_SPEC = ToolSpec(
     required_params=(),
     description=(
         "Read the full merit function (per-operand type/target/weight/value/"
-        "contribution + the merit value). Read-only; never mutates."
+        "contribution + the merit value). Read-only; never mutates. top_contributors lists the "
+        "up-to-8 rows holding the most of the merit (number, type, contribution_pct, and their "
+        "param cells such as Surf/Wave/Hy), largest first; merit_share_by_block gives the wizard "
+        "block / custom tail share when a build_merit boundary is stored, else null."
     ),
 )
 

@@ -1850,13 +1850,135 @@ def _impl(session, floors, params, consult_session_budget=False):
 
 
 # =========================================================================== #
+# The SERVED compact shape.
+# =========================================================================== #
+# A default result spent 65-85 % of its characters on the per-gap table (about 430
+# characters a row, over half of it key names and 16-digit floats). The SERVED tool now
+# keeps every gap as a compact row; ``detail="full"`` returns the old result byte for byte.
+# ``check_clearance`` and ``check_clearance_floor_only`` are UNCHANGED: in-process callers
+# (workspace gates, optimize_run, loop, scorecard) keep reading full dict rows.
+_DETAIL_PARAM = "detail"
+_DETAIL_COMPACT = "compact"
+_DETAIL_FULL = "full"
+_GAP_COLUMNS = ["surface", "next_surface", "kind", "center", "edge", "margin"]
+_DETAIL_NOTE = (
+    'detail="full" returns each gap\'s edge height and its source, the frozen '
+    "semi-diameters and the centre-ceiling state"
+)
+
+
+def _num(value):
+    """A real finite number (not a bool, not a ``_safe`` NaN/inf string sentinel)."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
+
+
+def _round4(value):
+    """Lengths to 4 decimals (0.1 um); anything that is not a finite number is kept."""
+    return round(value, 4) if _num(value) else value
+
+
+def _floor4(value):
+    """Round DOWN to 4 decimals: a margin of -0.00003 serves -0.0001,
+    never -0.0, so a gap in ``violations`` never reads as exactly on its floor. The 1e-9
+    nudge keeps an exact 4-decimal value (0.3 * 1e4 = 2999.9999999999995) from losing a step."""
+    if not _num(value):
+        return value
+    out = math.floor(value * 10000.0 + 1e-9) / 10000.0
+    if value < 0.0 and out >= 0.0:
+        # float-noise shortfall (e.g. -3e-14): the nudge must never lift a negative margin to 0
+        out = -0.0001
+    return out
+
+
+def _gap_margin(gap):
+    """Clearance left against the floor: ``min(center, edge) - threshold``.
+
+    Uses the same value the ``violation`` flag tests (``worst``): the smaller of the
+    finite centre and edge thickness, plus a NEGATIVE back-airgap ``rim_edge`` reading
+    (the one other thing that makes a gap a violation). Negative = under the floor. A
+    plane-parallel plate is exempt from its floor, so it can show a negative margin
+    with ``violation`` false. ``None`` when nothing is readable.
+    """
+    threshold = gap.get("threshold")
+    values = [v for v in (gap.get("center_thickness"), gap.get("edge_thickness"))
+              if _num(v)]
+    rim = gap.get("rim_edge")
+    if isinstance(rim, dict) and rim.get("status") == "measured":
+        rv = rim.get("edge_thickness")
+        if _num(rv) and rv < 0.0:
+            values.append(rv)
+    if not values or not _num(threshold):
+        return None
+    return min(values) - threshold
+
+
+def _compact_body(body):
+    """One single-config result with ``gaps`` as ``gap_columns`` + a list of lists."""
+    if not isinstance(body, dict) or not body.get("ok", True):
+        return body
+    gaps = body.get("gaps")
+    if not isinstance(gaps, list):
+        return body
+    rows = []
+    for g in gaps:
+        if not isinstance(g, dict):
+            return body          # an unreadable row: serve the body as it came
+        rows.append([
+            g.get("surface"), g.get("next_surface"), g.get("kind"),
+            _round4(g.get("center_thickness")), _round4(g.get("edge_thickness")),
+            _floor4(_gap_margin(g)),
+        ])
+    out = dict(body)
+    out["gap_columns"] = list(_GAP_COLUMNS)
+    out["gaps"] = rows
+    return out
+
+
+def _compact_result(result):
+    """Compact a ``check_clearance`` envelope (single config or ``config="all"``)."""
+    if not isinstance(result, dict) or result.get("ok") is False:
+        return result
+    try:
+        per_config = result.get("per_config")
+        if isinstance(per_config, list):
+            out = dict(result)
+            out["per_config"] = [_compact_body(p) for p in per_config]
+        else:
+            out = _compact_body(result)
+            if out is result:
+                return result
+            out = dict(out)
+        out["detail"] = _DETAIL_COMPACT
+        out["detail_note"] = _DETAIL_NOTE
+        return out
+    except Exception:  # noqa: BLE001 — never raise; serve the full result
+        return result
+
+
+def check_clearance_served(session, params):
+    """The SERVED ``check_clearance``: today's audit, gaps as compact rows by default."""
+    params = _require_dict(params)
+    detail = params.get(_DETAIL_PARAM)
+    if detail is not None and detail not in (_DETAIL_COMPACT, _DETAIL_FULL):
+        return error_envelope(
+            "check_clearance", _CL_PARAM,
+            f'detail must be "compact" or "full", got {detail!r}')
+    result = check_clearance(session, params)
+    if detail == _DETAIL_FULL:
+        return result
+    return _compact_result(result)
+
+
+# =========================================================================== #
 # ToolSpec registration.
 # =========================================================================== #
 CHECK_CLEARANCE_SPEC = ToolSpec(
     name="check_clearance",
-    handler=check_clearance,
+    handler=check_clearance_served,
     required_params=(),
     param_types={
+        "detail": "string",
         "min_air": "number",
         "min_glass": "number",
         "max_air": "number",
@@ -1867,7 +1989,15 @@ CHECK_CLEARANCE_SPEC = ToolSpec(
     },
     description=(
         "Audit a design's manufacturability and detector clearance (read-only, never "
-        "mutates). For an UNFOLDED system: per-gap CENTER and EDGE thickness with "
+        "mutates). By default every gap comes back as a compact row "
+        "in gaps, read through gap_columns [surface, next_surface, kind, center, edge, margin] "
+        "(centre and edge to 4 decimals; margin = the smaller of centre and edge minus the floor, "
+        "rounded down to 4 decimals, negative = under the floor; a plane-parallel plate is exempt "
+        "from its floor, so it can read negative without being in violations), with every violation, flag and block below in full; config=\"all\" "
+        "compacts each configuration the same way. detail=\"full\" returns each gap as a dict with "
+        "its edge height and source, the frozen semi-diameters and the centre-ceiling state. "
+        "The gap fields named below (edge_height, edge_height_source, edge_thickness_min_aperture, "
+        "rim_edge, center_ceiling, frozen_semi) are in the detail=\"full\" rows. For an UNFOLDED system: per-gap CENTER and EDGE thickness with "
         "violations flagged when a gap falls below min_air (default 0.5) for an air "
         "gap or min_glass (default 1.0) for a glass element (a NEGATIVE edge means a "
         "steep surface crosses its neighbour) — the back-airgap is audited as air. "

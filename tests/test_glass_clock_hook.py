@@ -864,3 +864,125 @@ def test_unremovable_stale_lock_fails_open_at_the_deadline(tmp_path, monkeypatch
     with h.locked(str(sdir)) as held:
         assert held is False
     assert time.time() - start < 5
+
+
+# ---- a subagent's trial calls are not the parent's sweep ---------------------------------------------------------
+
+def _agent_post(cwd_, fx, resp=None, dur_ms=None):
+    """The fixture's trial call as PostToolUse delivers it INSIDE a subagent: same session_id, plus agent_id."""
+    d = json.loads(_post_input(cwd_, fx["tool_name"], fx["tool_input"], resp if resp is not None else fx["tool_response"],
+                               dur_ms if dur_ms is not None else fx["duration_ms"]))
+    d["agent_id"] = "agent-abc123"
+    d["agent_type"] = "general-purpose"
+    return json.dumps(d)
+
+
+def test_subagent_trial_is_not_logged_and_parent_stop_allows(sdir, cwd):
+    fx = load_fixture()
+    r = run_hook(["enforce", "prompt"], _prompt_input(cwd))
+    assert r.returncode == 0 and r.stdout == ""
+    r = run_hook(["enforce", "post"], _agent_post(cwd, fx))
+    assert r.returncode == 0 and r.stdout == ""
+    assert not (sdir / h.LOG_NAME).exists()
+    r = run_hook(["enforce", "stop"], _stop_input(cwd))
+    assert r.returncode == 0 and r.stdout == ""
+    assert not (sdir / h.LOG_NAME).exists()
+
+
+def test_same_trial_without_agent_id_is_logged_and_parent_stop_blocks(sdir, cwd):
+    fx = load_fixture()
+    run_hook(["enforce", "prompt"], _prompt_input(cwd))
+    r = run_hook(["enforce", "post"], _post_input(cwd, fx["tool_name"], fx["tool_input"], fx["tool_response"],
+                                                   fx["duration_ms"]))
+    assert r.returncode == 0 and "of 60 min elapsed" in json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert [e["kind"] for e in _events(sdir)] == ["trial"]
+    r = run_hook(["enforce", "stop"], _stop_input(cwd))
+    assert json.loads(r.stdout)["decision"] == "block"
+
+
+def test_subagent_trials_do_not_change_the_parents_own_block(sdir, cwd):
+    fx = load_fixture()
+    run_hook(["enforce", "prompt"], _prompt_input(cwd))
+    run_hook(["enforce", "post"], _post_input(cwd, fx["tool_name"], fx["tool_input"], fx["tool_response"],
+                                               fx["duration_ms"]))
+    done = [{"type": "text", "text": repr({"ok": True, "result": {"ok": True, "coverage": cov(sweep_done=True),
+                                                                  "trials": []}})}]
+    r = run_hook(["enforce", "post"], _agent_post(cwd, fx, resp=done))  # would finish the sweep if it were logged
+    assert r.returncode == 0 and r.stdout == ""
+    r = run_hook(["enforce", "stop"], _stop_input(cwd))
+    assert json.loads(r.stdout)["decision"] == "block"
+    assert [e["kind"] for e in _events(sdir)] == ["trial", "stop"]
+
+
+# ---- the shipped glass-trial runner's trials are the parent's own sweep ---------------------------------------------
+
+def _runner_post(cwd_, fx, resp=None):
+    d = json.loads(_agent_post(cwd_, fx, resp=resp))
+    d["agent_type"] = h.RUNNER_AGENT
+    return json.dumps(d)
+
+
+def test_runner_trial_is_logged_and_parent_stop_blocks(sdir, cwd):
+    fx = load_fixture()
+    run_hook(["enforce", "prompt"], _prompt_input(cwd))
+    r = run_hook(["enforce", "post"], _runner_post(cwd, fx))
+    assert r.returncode == 0 and "of 60 min elapsed" in json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert [e["kind"] for e in _events(sdir)] == ["trial"]
+    r = run_hook(["enforce", "stop"], _stop_input(cwd))
+    assert json.loads(r.stdout)["decision"] == "block"
+
+
+def test_runner_name_matches_the_shipped_agent_file():
+    f = os.path.join(REPO, ".claude", "agents", h.RUNNER_AGENT + ".md")
+    head = open(f, encoding="utf-8").read().split("---")[1]
+    assert "name: %s" % h.RUNNER_AGENT in head.splitlines()
+
+
+# ---- a failed but restored call keeps its rows ------------------------------------------------------------------
+
+def _failed_resp(restored):
+    res = {"ok": False, "error_family": "glass_trial_failed", "error": "x", "tool": "trial_glass_swaps",
+           "restored": restored, "coverage": cov(untried=[6]),
+           "trials": [{"swaps": [{"surface": 1, "glass": "S-NBH59"}], "candidate_path": CAND}],
+           "control": {"candidate_path": CTRL}}
+    if not restored:
+        res["checkpoint_path"] = "D:/R/ckpt.zmx"
+    return [{"type": "text", "text": repr({"ok": True, "result": res})}]
+
+
+def test_failed_but_restored_call_records_rows_and_a_keep_owes_the_partner(sdir, cwd):
+    run_hook(["enforce", "prompt"], _prompt_input(cwd))
+    run_hook(["enforce", "post"], _post_input(cwd, h.TRIAL_TOOL, {"swaps": [{"surface": 1}]}, _failed_resp(True)))
+    ev = _events(sdir)[0]
+    assert ev["kind"] == "trial" and ev["ok"] is False
+    assert ev["candidates"] == {h.norm_path(CAND): [1]} and ev["controls"] == [h.norm_path(CTRL)]
+    r = run_hook(["enforce", "post"], _post_input(cwd, h.LOAD_TOOL, {"path": CAND}, []))
+    assert _events(sdir)[-1]["kind"] == "keep"
+    assert "Partner re-try owed" in json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_failed_and_not_restored_call_records_no_rows(sdir, cwd):
+    run_hook(["enforce", "prompt"], _prompt_input(cwd))
+    run_hook(["enforce", "post"], _post_input(cwd, h.TRIAL_TOOL, {"swaps": [{"surface": 1}]}, _failed_resp(False)))
+    ev = _events(sdir)[0]
+    assert ev["candidates"] == {} and ev["controls"] == []
+    run_hook(["enforce", "post"], _post_input(cwd, h.LOAD_TOOL, {"path": CAND}, []))
+    assert [e["kind"] for e in _events(sdir)] == ["trial", "load"]
+
+
+# ---- Windows: a PermissionError on the lock create is retried like FileExistsError --------------------------------
+
+def test_a_permission_error_on_the_lock_create_is_retried(tmp_path, monkeypatch):
+    real_open = os.open
+    calls = []
+
+    def flaky_open(path, flags, *a):
+        calls.append(path)
+        if len(calls) == 1:
+            raise PermissionError(13, "Access is denied", path)
+        return real_open(path, flags, *a)
+
+    monkeypatch.setattr(h.os, "open", flaky_open)
+    with h.locked(str(tmp_path)) as held:
+        state = (held, len(calls), os.path.isfile(os.path.join(str(tmp_path), h.LOCK_NAME)))
+    assert state == (True, 2, True)

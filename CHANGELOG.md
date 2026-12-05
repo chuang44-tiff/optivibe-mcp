@@ -2,12 +2,88 @@
 
 All notable changes to **optivibe-mcp**.
 
-Versions are tagged in this repository (`v0.1.0` … `v0.2.5`). Each tag points at the merge
+Versions are tagged in this repository (`v0.1.0` … `v0.2.6`). Each tag points at the merge
 commit that published that version, and every tag was verified against the version literals
 in the tree at that commit.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.6] — 2026-12-04
+
+The tolerance tool gains an internal air-gap compensator, and its fast yield screen no longer refuses a near-perfect
+lens. A read-only run viewer follows a design run in the browser, and the skills hand work to five subagents.
+`find_glasses` serves each glass's thermal constants, and several large results are smaller. The tool count is
+unchanged.
+
+### Added
+
+- **`tolerance(airgap={surface, travel_mm})`**: an internal air-gap thickness compensator in DLS Monte Carlo, alone
+  or with the lens-group push (`compensator="dls_cb_group"`). A trial at the gap's travel limit fails, and
+  `run_summary.airgap` reports the re-optimised nominal gap shift, with a warning when it is more than half the
+  travel. It is refused outside Monte Carlo, for the back gap, a glass or solved thickness, a gap touching the stop,
+  and a gap inside the push group.
+- **`find_glasses` thermal columns**: each glass's `dndt` (1e-6/K at 20 °C) and `gamma`, computed from the catalog's
+  TD line at `thermal_wavelength` (the d line by default), with min/max windows and sorts on both. Rebuild the
+  reference data to get them.
+- **`find_glasses(unknown_transmission="drop")`**, with `transmission_wavelength`, leaves out a glass that has no
+  transmission data at that wavelength and counts it in `unknown_dropped`. The default still keeps it.
+- **`analyze_strehl`, `analyze_axial_color` and `analyze_lateral_color`** save their full result to
+  `evaluation/<name>_NNNN.data.json` in the workspace and return `data_path`.
+- **`dump_merit_function`** lists its `top_contributors` (up to 8 rows) and `merit_share_by_block`.
+- **`trial_glass_swaps`** takes `min_air` and `min_glass` floors for every arm and the control.
+- **`optivibe-viewer`**: a read-only local page that follows a design run: status, the working lens (a sketch with
+  rays, the lens table and its change since the last save), the saved candidates, reviewer notes and the latest
+  calls. `optivibe-viewer [run folder]` (or `python -m optivibe_viewer`) serves it on `127.0.0.1`; `--browse` lists
+  past runs. It never writes inside the run folder (browse mode keeps its folder list in
+  `~/.optivibe/viewer-roots.txt`), and the Claude desktop app's preview pane can show it beside the session
+  (`.claude/launch.json`). See `doc/run-viewer/README.md`.
+- **A launch hook** in `.claude/settings.json` starts the viewer on the first `optimize` of a session and tells the
+  agent its address once. To switch it off, remove its `PreToolUse` group from `.claude/settings.json`.
+- **Five subagents** in `.claude/agents/` that the skills dispatch by type: `glass-search` (candidate glasses per
+  slot, from the reference data only), `glass-trial-runner` (runs the trial sets it is given and reports every arm
+  beside its control), `colour-reader` (how much of the remaining error is colour, and which kind), and the
+  `vision-reviewer` and `aberration-reviewer` the review skills use. Each can call only the tools its file lists; the
+  main agent keeps every decision.
+
+### Changed
+
+- **Skills**: `design-glass-matching` hands the glass search and the trial sweep to those subagents; the review skills
+  dispatch their reviewer by type and reuse it for the next review; `optimize-loop` reads colour with `colour-reader`
+  and holds at most two colour rows in the merit, as limits. The skills are examples: combine them as a design needs.
+- **The tolerance gauge** admits a lens whose composite and native readings differ by at most 5 % or by at most
+  2e-4 waves², so a near-perfect lens is no longer refused for a tiny gap. A refusal states both gaps and points to
+  `mode="sensitivity"`.
+- **`set_zoom`** checks an array's reach against each zoom configuration's own apertures
+  (`reach_apertures.basis` is `per_config_semi_diameters_except_image`). The configuration-1 semi-diameter hold and
+  `held_mce_rows` are removed.
+- **`find_glasses`** serves its rows as lists under one `columns` header, rounded to catalog precision: about a third
+  of the old size. A refused sort lists `accepted_sorts`.
+- **`check_clearance`** serves each gap as a compact row under `gap_columns` and every violation in full;
+  `detail="full"` returns the old rows.
+- **`get_operand`** matches parameter keys case-insensitively and refuses an unknown key, listing the accepted ones.
+- **`substitute_glass`** returns `previous_material` and `previous_catalog`.
+- **`build_merit`** warns when `min_air` is below the promote floor.
+- **`optimize`**: when a timed run fails because its stop could not be confirmed, the refusal carries
+  `stop_confirmed: false` and `stop_unconfirmed_reason`.
+- **`save_snapshot` / `save_candidate`** keep the boundary of a `preserve_custom` merit block, and `load_design`
+  restores it when it still matches (`wizard_boundary_restored`).
+- **The call log** keeps a result of up to 64 KB.
+- **Opening an engine** checks that it can trace. An engine that cannot is reopened once; if that fails too, the save
+  and load tools refuse instead of hanging.
+
+### Fixed
+
+- **`add_operand`** refuses a ray-trace operand given no `Surf`; such a row used to read surface 0.
+- **`build_merit`**'s merit echo equals the next `dry_run` on a multi-configuration build with floors.
+- **`analyze_lateral_color`** reads a field set that lies entirely on X.
+- **`remove_surface(cement=...)`**: a failure after the surface is gone carries the design-changed note for any error.
+- **Glass trials**: an arm refused as `merit_uncomputable` names its failing rays and no longer holds the sweep open.
+- **The shadowed-catalog refusal** says whether the two copies match.
+- **The `no_variables` refusal** names both editors and every tool that sets a variable.
+- **The glass clock hook** retries its lock on a Windows `PermissionError` instead of dropping the call's record,
+  keeps the rows of a failed but restored trial, and no longer logs a subagent's trial calls into the parent's
+  sweep, except the `glass-trial-runner`'s.
 
 ## [0.2.5] — 2026-11-24
 
@@ -728,6 +804,7 @@ A housekeeping release: no new tools.
 
 - Initial public release of optivibe-mcp.
 
+[0.2.6]: ../../compare/v0.2.5...v0.2.6
 [0.2.5]: ../../compare/v0.2.4...v0.2.5
 [0.2.4]: ../../compare/v0.2.3...v0.2.4
 [0.2.3]: ../../compare/v0.2.2...v0.2.3

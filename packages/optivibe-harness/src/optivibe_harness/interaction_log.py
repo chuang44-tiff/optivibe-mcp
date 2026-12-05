@@ -33,6 +33,10 @@ for the training/audit corpus, so:
   client-controlled string, so a forged ``...[truncated N chars]`` tail in a name
   lands verbatim with ``detail: null`` and is distinguishable from a real cut.
   ``client is None`` after ``load()`` means the line had no such key — a v1 row.
+- ``result_repr`` is cut at ``RESULT_REPR_LIMIT`` (65536 chars) and ``args``
+  ``state_*`` at 2000. A value the log cut ENDS with the in-string marker
+  ``...[truncated N chars]``, and that ending means cut, not absent. The marker is in-band
+  text, so a result that merely contains those words proves nothing.
 - every row carries ``coverage`` — the constant ``COVERAGE_NOTE``
   (``"reference_dispatches:lower_bound"``). Its two causes are both set by
   axis 11: (1) reference-only sessions write no ledger at all; (2) reference
@@ -70,6 +74,11 @@ from dataclasses import asdict, dataclass
 from typing import Optional
 
 from . import _io
+
+# ``result_repr`` was cut at safe_repr's 2000-char default, so a
+# large tool result (e.g. an 8 KB check_clearance report) was lost from the call log.
+# Only ``result_repr`` takes this wider cap; ``args`` and ``state_*`` keep the default.
+RESULT_REPR_LIMIT = 65536
 
 SCHEMA_VERSION = 3
 
@@ -297,7 +306,7 @@ class InteractionLog:
                 intent=intent,
                 call=call,
                 args=_io.safe_repr(args),
-                result_repr=None if result is None else _io.safe_repr(result),
+                result_repr=None if result is None else _io.safe_repr(result, RESULT_REPR_LIMIT),
                 state_before=None if state_before is None else _io.safe_repr(state_before),
                 state_after=None if state_after is None else _io.safe_repr(state_after),
                 exception=exception,

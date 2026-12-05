@@ -367,7 +367,10 @@ def cement(session, params):
                                         field="rollback", intended=None, actual=failed) from exc
             raise
         if count == n - 1:              # the row is gone: a write now would hit the wrong row
-            if isinstance(exc, HarnessError):
+            # Any Exception carries the row-gone note (`_error_note.annotate` maps a
+            # .NET exception to its harness class and adds the note to the rest, never raising); a
+            # BaseException such as KeyboardInterrupt still re-raises bare.
+            if isinstance(exc, Exception):
                 _en.raise_with_note(exc, _REMOVED_NOT_RESTORED)
             raise
         raise SurfaceWriteError("unknown state, count %d (expected %d or %d)" % (count, n, n - 1),
