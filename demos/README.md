@@ -3,7 +3,7 @@
 Each demo folder has a page (`README.md`), the brief the agent was given, and the lens file the run
 produced; the stage log the agent wrote is included where the run wrote one (the table says where
 not). This folder also has the two starting
-lenses and the script that measures a lens file the way the pages do.
+lenses and the script that measures a lens file the way the pages do. The opus-chains-0-2-6 demo is a results page only: its briefs and lens files are not included.
 
 | Demo | Brief | Stage log | Starting lens | Result |
 |---|---|---|---|---|
@@ -15,7 +15,7 @@ lenses and the script that measures a lens file the way the pages do.
 | [glass-picking](glass-picking/README.md), 10× | [brief-glass-ab.md](glass-picking/10x/brief-glass-ab.md) | not included | `glass-picking/10x/result_10x-form-step.zmx` | `glass-picking/10x/result_10x-agent-run1.zmx`, `result_10x-agent-run2.zmx`, `result_10x-agent-run3.zmx`; Hammer: `result_10x-hammer.zmx` |
 | [glass-picking](glass-picking/README.md), 20× | [brief-glass-ab.md](glass-picking/20x/brief-glass-ab.md) | not included | `glass-picking/20x/result_20x-start.zmx` | `glass-picking/20x/result_20x-agent-run1.zmx`, `result_20x-agent-run2.zmx`; Hammer: `result_20x-hammer.zmx` |
 | [tolerance-desensitize](tolerance-desensitize/README.md), 10× | [brief.md](tolerance-desensitize/10x/brief.md) | not included | `tolerance-desensitize/10x/result_10x-start.zmx` | `tolerance-desensitize/10x/result_10x-agent-run1.zmx`, `result_10x-agent-run2.zmx`, `result_10x-agent-run3.zmx`, `result_10x-agent-run4.zmx`; judge merit: `judge_worstfield.MF` |
-| [opus-chains-0-2-6](opus-chains-0-2-6/README.md), 10× and 266 nm | not included | not included | 60× seed | not included |
+| [opus-chains-0-2-6](opus-chains-0-2-6/README.md), 10× and 266 nm | not included | not included | 60× seed (chain 1); the chain 1 form lens (chain 2) | not included: this demo is the results page only |
 
 The 60× seed is `seeds/seed_BEST_apo60x.zmx`. The zoom seed is `seeds/seed_BEST_zoom20x_pana5g.zmx`.
 
