@@ -306,9 +306,12 @@ _MERIT_UNCOMPUTABLE_ESCAPE = (
 def _gate_message(family, variables, number_of_operands, merit):
     """Build the human-readable message for a failed preflight gate."""
     if family == "no_variables":
+        # The count behind this gate covers the LDE (radius, thickness,
+        # conic, asphere/GRIN cells) AND the Multi-Configuration Editor, so the text names both.
         return (
-            "no optimization variables set (no LDE cell has a Variable solve); "
-            "set_variable on at least one radius/thickness first"
+            "no optimization variable is set in either editor (no LDE radius, thickness, conic, "
+            "asphere or GRIN cell and no Multi-Configuration Editor row is Variable); set one with "
+            "set_variable, set_asphere_variable or set_grin_variable for the LDE, or set_config_variable for the MCE"
         )
     if family == "merit_uncomputable":
         return (
@@ -1381,6 +1384,10 @@ def _optimize_impl(session, params):
                     passes=passes_run,
                     artifacts=artifact_trail,
                     **(iv_keys and dict(iv_keys, warning=_IS_VALID_UNKNOWN_MSG)),
+                    # A stop that could not be confirmed is said in a field, not only
+                    # in the text. Absent on every other envelope: an absent key makes no claim.
+                    **({"stop_confirmed": False, "stop_unconfirmed_reason": budget.stop_unconfirmed}
+                       if budget.stop_unconfirmed else {}),
                 ), None, nw)
 
             opt_current = opt.CurrentMeritFunction

@@ -21,7 +21,7 @@ package.
   sign-convention; optional `domain="tolerance"`).
 - `search_reference` — full-text search over the manual FTS5 corpus.
 - `lookup_glass` / `find_glasses` / `find_glass_pair` — glass lookup by name,
-  range/window search, and achromat pair-finding.
+  range/window search, and apochromat (secondary-colour) pair-finding.
 
 ## Data is built locally, never committed
 
@@ -36,8 +36,9 @@ data-source ledger.
 catalog or corpus is absent (or present but unreadable), its connection is
 `None` and the dispatcher returns a typed `*_unavailable` envelope
 (`operand_catalog_unavailable` / `glass_catalog_unavailable` / `corpus_unavailable`)
-**without crashing** — the other tools keep working. The dispatcher never
-raises; callers check the returned envelope, not the absence of an exception.
+**without crashing** — the other tools keep working. Dispatch never
+raises; callers check the returned envelope, not the absence of an exception. The constructor can
+raise in one documented case: an explicit persistent `glass_db_path` that already holds a glass table.
 
 ## Development
 

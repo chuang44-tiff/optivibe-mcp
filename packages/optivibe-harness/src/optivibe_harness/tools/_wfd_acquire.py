@@ -786,8 +786,9 @@ def row_gate(pack, nominal, native_rss=None):
     """Delta0, demotions and the canary, in place on ``pack``. Returns ``{canary, delta0, warnings, folded_share, demoted}``.
 
     ``nominal`` is the native nominal criterion. The numeric core owns the delta0 rule (``delta0``: <= 0.3 % none, <= 5 %
-    an RMS^2 offset, above that ``gauge_composite_off``) and the folded share (``folded_share``; its evaluation refuses
-    above 10 %); this gate only reads them."""
+    an RMS^2 offset, also any larger relative gap whose ``|nat^2 - comp^2|`` is <= 2e-4 waves^2; ``gauge_composite_off``
+    only when both are over) and the folded share (``folded_share``; its evaluation refuses above 10 %); this gate only
+    reads them."""
     g = _g()
     rows = pack["rows"]
     K = len(rows)

@@ -880,6 +880,199 @@ def _cb_build(session, ctx):
         raise _tc.ToleranceError(str(exc), family=exc.family, reason=exc.reason)
 
 
+# --------------------------------------------------------------------------- #
+# The native air-gap compensator (Phase 1): ``airgap={"surface": k, "travel_mm": t}``. ONE thickness COMP (Code 0, +-t) on
+# an air space, authored after the wizard's rows and the CPAR rows; Monte Carlo only; additive (no ``airgap``, none of
+# this runs). Evidence:
+# --------------------------------------------------------------------------- #
+_AIRGAP_KEYS = ("surface", "travel_mm")
+_AIRGAP_MODES_REFUSED = ("desensitize", "quick_yield", "gauge", "pick_push")
+_AIRGAP_TRIAL_UNPAIRED = (
+    "airgap_trial_bounds_unpaired: the per-trial Thickness values did not pair one per trial; the gap's at-bound "
+    "counts are unknown, so a yield read from per_trial cannot exclude trials at the gap's limit")
+_AIRGAP_PRINT_RESOLUTION = (
+    "airgap_print_resolution: a gap value prints 6 significant digits, a half step of {step:.3g} is {ratio:.3g} of the "
+    "+-{travel:g} travel (more than {limit:g}), so the bound cannot be placed; the at-bound counts and the yield are "
+    "unknown, the gap extrema are served")
+_AIRGAP_STATS_NOTE = (
+    "airgap: the Compensator Statistics Nominal lines are not served (with a gap compensator the engine prints each "
+    "block's Nominal from another compensator; run_summary.airgap.nominal_lde and nominal_shift carry the gap's own)")
+
+
+def _airgap_intercept_refusal(params):
+    """``airgap`` handed to an intercepted mode that has no use for it is refused, before it is dropped (as ``seed``)."""
+    if (isinstance(params, dict) and dict.__contains__(params, "airgap")
+            and dict.get(params, "mode") in _AIRGAP_MODES_REFUSED):
+        raise _cb_refusal(
+            f"airgap is a monte_carlo option; mode={dict.get(params, 'mode')!r} builds no gap compensator (Quick Yield and "
+            "pick_push are refocus / push only, desensitize and gauge forward no gap); nothing was opened",
+            "airgap_mode")
+
+
+def _lde_signatures(system):
+    """``[(material, material before, radius, thickness)]`` per LDE surface: what the CB pair does not change about a gap row.
+
+    Used to FIND the gap again after the layout renumbers the lens (never by adding a constant). An unreadable row is a
+    signature no other row can equal.
+    """
+    out = []
+    for i in range(int(system.LDE.NumberOfSurfaces)):
+        try:
+            row = system.LDE.GetSurfaceAt(i)
+            before = "" if i == 0 else str(system.LDE.GetSurfaceAt(i - 1).Material)
+            out.append((str(row.Material), before, repr(round(float(row.Radius), 9)), repr(round(float(row.Thickness), 9))))
+        except Exception:  # noqa: BLE001 -- unreadable: unique by index, so it can never match the gap
+            out.append(("<unreadable>", i))
+    return out
+
+
+def _resolve_airgap(params, compensator, mode, budget, system, cb_spec):
+    """Resolve + validate ``airgap={surface, travel_mm}`` -> ``{surface, travel_mm, nominal_lde, signature}`` or ``None``.
+
+    Pure LDE reads, before anything is opened. Order: compensator, mode, shape, travel, then the LDE rows. ``budget`` is
+    already required by the DLS check that runs first. Refused (``tolerancing_run`` for the LDE rows): the back gap, a
+    non-air or unreadable thickness, a solve other than Fixed / Variable, a gap at or inside the push group ``a..b``
+    (the CB pair rewrites ``a..b``, gotcha 447), a gap touching the stop, and (with a push) a gap whose row signature
+    is not unique, because it could not be found again after the layout.
+    """
+    if not (isinstance(params, dict) and dict.__contains__(params, "airgap")):
+        return None
+    if not _tc._is_dls(compensator):
+        raise _cb_refusal(
+            "airgap needs a DLS compensator ('dls', 'dls_cb_tilt' or 'dls_cb_group'); compensator='paraxial' leaves the "
+            "gap COMP row inert; nothing was opened", "airgap_compensator")
+    if mode != "monte_carlo":
+        raise _cb_refusal("airgap runs under mode='monte_carlo' only (a sensitivity run prints INFINITY beside it); "
+                          "nothing was opened", "airgap_mode")
+    raw = dict.__getitem__(params, "airgap")
+    if not isinstance(raw, dict):
+        raise _cb_refusal(f"airgap must be an object with keys {list(_AIRGAP_KEYS)}, got {type(raw).__name__}; "
+                          "nothing was opened", "airgap_shape")
+    unknown = sorted(repr(k) for k in raw if k not in _AIRGAP_KEYS)
+    missing = [k for k in _AIRGAP_KEYS if not dict.__contains__(raw, k)]
+    if unknown or missing:
+        raise _cb_refusal(f"airgap takes exactly the keys {list(_AIRGAP_KEYS)}; unknown {unknown}, missing {missing}; "
+                          "nothing was opened", "airgap_shape")
+    k, travel = dict.__getitem__(raw, "surface"), dict.__getitem__(raw, "travel_mm")
+    if isinstance(k, bool) or not isinstance(k, int):
+        raise _cb_refusal("airgap.surface must be an integer LDE surface number (the gap behind that surface); "
+                          "nothing was opened", "airgap_shape")
+    if not is_finite_number(travel) or travel <= 0:
+        raise _cb_refusal("airgap.travel_mm must be a finite number > 0 (lens units, +-travel about the LDE thickness); "
+                          "the travel is mechanical, so there is no default; nothing was opened", "range_required")
+    run = "tolerancing_run"
+    n = int(system.LDE.NumberOfSurfaces)
+    back = n - 2
+    if k == back:
+        raise _cb_refusal(f"airgap.surface {k} is the back-focus gap; the wizard's COMP owns it; nothing was opened",
+                          "airgap_back_gap", family=run)
+    if not 1 <= k < back:
+        raise _cb_refusal(f"airgap.surface {k} is not an interior gap (valid: 1..{back - 1}); nothing was opened",
+                          "airgap_surface_unknown", family=run)
+    material = _tc._surface_material(system, k)
+    if material is None or not _geom._is_air_material(material):
+        raise _cb_refusal(
+            f"airgap.surface {k}: the space behind surface {k} is "
+            f"{'unreadable' if material is None else 'glass (' + material.strip() + ')'}; only an air gap takes the "
+            "compensator; nothing was opened", "airgap_not_air", family=run)
+    try:
+        nominal = float(system.LDE.GetSurfaceAt(k).Thickness)
+    except Exception:  # noqa: BLE001 -- unreadable -> fail closed
+        nominal = float("nan")
+    if not math.isfinite(nominal):
+        raise _cb_refusal(f"airgap.surface {k} has a non-finite or unreadable thickness; nothing was opened",
+                          "airgap_not_air", family=run)
+    solve = _tl._solve_of(system.LDE.GetSurfaceAt(k), "thickness")      # the layout module's reader: no new substrate call site
+    if solve not in ("Fixed", "Variable"):
+        raise _cb_refusal(f"airgap.surface {k}: the thickness carries a {solve!r} solve; only Fixed or Variable is "
+                          "admitted; nothing was opened", "airgap_solve", family=run)
+    try:
+        stop = int(system.LDE.StopSurface)
+    except Exception:  # noqa: BLE001
+        stop = None
+    if stop is None or k in (stop, stop - 1):
+        raise _cb_refusal(f"airgap.surface {k} touches the stop (surface {stop}); moving it re-aims the aperture; "
+                          "nothing was opened", "airgap_touches_stop", family=run)
+    signature = None
+    if cb_spec is not None:
+        if cb_spec["a"] <= k <= cb_spec["b"]:
+            raise _cb_refusal(
+                f"airgap.surface {k} is at or inside the push group {cb_spec['group']} (surfaces {cb_spec['a']}.."
+                f"{cb_spec['b']}), which the CB layout renumbers or freezes; nothing was opened",
+                "airgap_in_push_group", family=run)
+        sigs = _lde_signatures(system)
+        signature = sigs[k]
+        if sigs.count(signature) != 1:
+            raise _cb_refusal(
+                f"airgap.surface {k}: another surface has the same material, radius and thickness, so the gap could not "
+                "be found again after the CB layout renumbers the lens; nothing was opened", "airgap_unlocatable",
+                family=run)
+    return {"surface": k, "travel_mm": float(travel), "nominal_lde": nominal, "signature": signature}
+
+
+def _airgap_locate(system, spec):
+    """The gap's index in the lens as it is NOW (after the CB pair), found by its signature. Raises when not exactly one."""
+    if spec["signature"] is None:
+        return spec["surface"]
+    hits = [j for j, sig in enumerate(_lde_signatures(system)) if sig == spec["signature"]]
+    if len(hits) != 1:
+        raise _tc.ToleranceError(
+            f"airgap.surface {spec['surface']} matches {len(hits)} surfaces after the CB layout went in; the gap could "
+            "not be found again; nothing was run", family="tolerancing_run", reason="airgap_unlocatable")
+    return hits[0]
+
+
+def _author_airgap_row(system, k, travel):
+    """One COMP row on thickness ``k``: Surf = k, Code 0, ``[-travel, +travel]`` (verified writes)."""
+    tde = system.TDE
+    member = _tc._resolve_tol_enum(_tc._tolerance_operand_enum(system), "COMP")
+    op = tde.AddOperand()
+    if not bool(op.ChangeType(member)):
+        raise _tc.ToleranceError("the engine rejected operand type COMP during authoring",
+                                 family="tolerancing_run", reason="airgap_not_written")
+    for cell_spec, value in _cat.int_cell_writes(_cat.meta_for("COMP"), {"type": "COMP", "surface": k, "code": 0}):
+        _cells.write_int_cell(op, cell_spec, value)
+    _cells.write_double_verified(op, _MIN_COL, "Min", -float(travel))
+    _cells.write_double_verified(op, _MAX_COL, "Max", float(travel))
+
+
+def _airgap_report(text, spec, gap_k, effective_travel, parsed, warnings):
+    """``(run_summary.airgap, per-trial at-bound flags or None)`` for one gap run; appends its warnings.
+
+    Reads the gap's extrema and counts from the per-trial ``Thickness`` lines, never a statistics block. ``nominal_shift``
+    is the report's re-optimised nominal minus the LDE value, served only when ``airgap_nominal`` decodes a plausible one.
+    """
+    nominal_lde, travel = spec["nominal_lde"], effective_travel
+    tb = _tc.airgap_trial_bounds(text, gap_k, nominal_lde, travel, n_expected=parsed.get("parsed_trial_count"))
+    reason = "unpaired" if tb is None else tb["reason"]
+    if reason == "unpaired":
+        warnings.append(_AIRGAP_TRIAL_UNPAIRED)
+    elif reason == "print_resolution":
+        warnings.append(_AIRGAP_PRINT_RESOLUTION.format(
+            step=tb["print_ratio"] * travel, ratio=tb["print_ratio"], travel=travel, limit=_tc.PRINT_STEP_MAX_FRAC))
+    nominal, why = _tc.airgap_nominal(text, gap_k, nominal_lde, travel, 0.0 if tb is None else tb["overshoot"])
+    shift = None if nominal is None else nominal - nominal_lde
+    if shift is not None and abs(shift) > travel / 2.0:
+        warnings.append(
+            f"airgap_nominal_shift: the DLS moved the gap's nominal by {shift:+.6g} (travel +-{travel:g}); more than "
+            "half the travel went to the nominal, so a trial at the limit fails and few trials can pass; the numbers are "
+            "for the lens with the gap compensator, not for the shipped lens")
+    elif why is not None:
+        warnings.append(f"airgap_nominal_unknown: the re-optimised gap nominal could not be decoded ({why}); "
+                        "nominal_shift is null")
+    summary = {
+        "surface": spec["surface"], "travel_mm": travel, "nominal_lde": nominal_lde,
+        "minimum": None if tb is None else tb["minimum"], "maximum": None if tb is None else tb["maximum"],
+        "n_at_min": None if tb is None else tb["n_at_min"], "n_at_max": None if tb is None else tb["n_at_max"],
+        "n_trials_at_bound": None if tb is None else tb["n_trials_at_bound"],
+        "n_at_bound_by_print_step": None if tb is None else tb["n_at_bound_by_print_step"],
+        "trial_bounds_reason": reason,
+        "nominal_shift": shift, "nominal_shift_reason": why,
+        "nominal_criterion": safe_float(parsed["nominal_criterion"]),
+    }
+    return summary, (None if tb is None else tb["at_bound"])
+
+
 def _author_cpar_rows(system, cb1, pars):
     """One CPAR row per ``{par: range}`` on the entry CB, in ``sorted(pars)`` order, ``[-range, +range]``.
 
@@ -1446,6 +1639,7 @@ def tolerance(session, params, *, cap_s=None):
     """
     # (r2) a ``seed`` handed to an intercepted mode that has no use for it is refused, before it is dropped.
     _seed_intercept_refusal(params)
+    _airgap_intercept_refusal(params)        # the same, for ``airgap``: an intercepted mode builds no gap compensator
     # (S2b) the canned desensitize recipe is intercepted FIRST, before ``_resolve_mode``, so the
     # S2a bad-mode message stays byte-identical. The recipe calls THIS handler (the never-raise
     # wrapped one) for its BEFORE and AFTER sensitivity runs. Lazy import: the S2a path never loads it.
@@ -1541,6 +1735,8 @@ def tolerance(session, params, *, cap_s=None):
         _dls_preflight(system)  # a glass / infinite back gap: refused BEFORE the wizard runs
     # (S2b) the CB-tilt compensator: every refusal here is pure reads, before anything is opened.
     cb_spec = _resolve_cb(params, compensator, mode, budget, system)
+    # (air gap) the native gap compensator: pure reads too, after the push resolver because it needs the group a..b.
+    airgap_spec = _resolve_airgap(params, compensator, mode, budget, system, cb_spec)
     # (compensator-picker 3.1 rows 10-12) the loaded merit must be judgeable: single config, no TOLR, usable value.
     merit_before = merit_preflight(system) if criterion == "merit" else None
     # A trials/full passed with mode=sensitivity is echoed-ignored + warned (D-vector
@@ -1703,6 +1899,7 @@ def tolerance(session, params, *, cap_s=None):
     seed_readback = None
     cb_ctx = None if cb_spec is None else _CbRun(cb_spec)
     cb_error = None
+    airgap_k = airgap_eff = None   # the gap's index in the lens AS RUN (re-found after the CB pair) and its read-back travel
     engine_busy = False      # a capped run whose stop is unconfirmed: nothing below may edit the lens or the TDE
     try:
         # (S2b) the temporary CB layout, BEFORE the wizard so its rows see the layout's surfaces.
@@ -1732,6 +1929,10 @@ def tolerance(session, params, *, cap_s=None):
                 # the CPAR rows on the entry CB; their read-back is the proof they were written
                 _author_cpar_rows(system, cb_ctx.layout["entry_cb"], cb_spec["pars"])
                 cb_ctx.layout_tde_rows = _cb_layout_tde_rows(wiz["rows"], cb_ctx.layout)
+            if airgap_spec is not None:
+                # AFTER check_wizard_rows (it keeps its exactly-one-COMP rule for the wizard's row) and the CPAR rows
+                airgap_k = _airgap_locate(system, airgap_spec)
+                _author_airgap_row(system, airgap_k, airgap_spec["travel_mm"])
         else:
             _clear_tde(tde)
             _author_tolerance_set(tde, operand_enum, authored)
@@ -1746,6 +1947,9 @@ def tolerance(session, params, *, cap_s=None):
                 tde_rows, cb_ctx.layout["entry_cb"], cb_spec["range_deg"])
             rule_id = (f"{rule_id}:cbtilt={cb_spec['group']}"
                        f"@{format(cb_ctx.effective_range_deg, '.12g')}")
+        if airgap_spec is not None:
+            airgap_eff = _tc.verify_airgap_row(tde_rows, airgap_k, airgap_spec["travel_mm"], back_surface)
+            rule_id = f"{rule_id}:airgap=A{airgap_spec['surface']}@{format(airgap_eff, '.12g')}mm"
         budget_digest = _tc.budget_digest(tde_rows)
         n_budget_rows = len(tde_rows)
         if criterion == "merit":
@@ -1784,7 +1988,7 @@ def tolerance(session, params, *, cap_s=None):
             # clear throw here -> tde_cleared:false + a warning (the editor may carry leftover
             # scratch rows; reload your .zmx before the next author).
             try:
-                tde.DeleteAllRows()
+                _clear_tde(tde)     # read-back-proven: a silent no-op raises here, so tde_cleared stays honest
             except Exception as exc:  # noqa: BLE001 — a TDE teardown throw must not mask body
                 # retry the clear ONCE, judged by the same floor check as the entry clear
                 # (``_clear_tde``: a throw, an unreadable count or rows above the floor all mean "not proven").
@@ -1872,12 +2076,20 @@ def tolerance(session, params, *, cap_s=None):
             text, mode=mode, trials=cross_check_trials, criterion=criterion,
             compensator=compensator, back_surface=back_surface,
             cpar_surface=None if cb_ctx is None else cb_ctx.layout["entry_cb"],
-            cpar_pars=(3, 4) if cb_ctx is None else tuple(sorted(cb_spec["pars"])))
+            cpar_pars=(3, 4) if cb_ctx is None else tuple(sorted(cb_spec["pars"])),
+            airgap_surface=airgap_k)
         cb_group_summary = None
         at_bound = None
+        airgap_summary = airgap_flags = None
+        if airgap_spec is not None:
+            # a statistics block's Nominal belongs to another compensator on a gap run (measured): not served
+            parsed["compensator_statistics"] = [dict(b, nominal=None) for b in parsed.get("compensator_statistics") or []]
+            warnings.append(_AIRGAP_STATS_NOTE)
+            airgap_summary, airgap_flags = _airgap_report(text, airgap_spec, airgap_k, airgap_eff, parsed, warnings)
         if cb_ctx is not None and cb_spec["name"] == "cb_group":
             warnings.append(_CB_GROUP_DISCLOSURE)
-            cb_group_summary, at_bound = _cb_group_report(text, cb_ctx, cb_spec, parsed, full, warnings)
+            cb_group_summary, at_bound = _cb_group_report(text, cb_ctx, cb_spec, parsed, full, warnings,
+                                                          gap_run=airgap_spec is not None)
         elif cb_ctx is not None:
             warnings.append(_CB_DISCLOSURE)
         if criterion == "merit" and mode == "monte_carlo":
@@ -2052,6 +2264,8 @@ def tolerance(session, params, *, cap_s=None):
             run_summary["cap_s"] = float(cap_s)
             run_summary["cap_source"] = cap_source
 
+        if airgap_summary is not None:
+            run_summary["airgap"] = airgap_summary
         if cb_group_summary is not None:
             run_summary["cb_group"] = cb_group_summary
         elif cb_ctx is not None:
@@ -2078,7 +2292,8 @@ def tolerance(session, params, *, cap_s=None):
             compensator_statistics=parsed.get("compensator_statistics"),
             yield_block=(None if mc_threshold is None else _mc_yield_block(
                 parsed.get("per_trial"), compensator, at_bound, mc_threshold, _tc._CRITERIA[criterion].member,
-                mc_pairing=True, seeded=_seed_proven(seed, seed_readback))),
+                mc_pairing=True, seeded=_seed_proven(seed, seed_readback),
+                airgap=airgap_spec is not None, airgap_at_bound=airgap_flags)),
             seed=seed, seed_readback=seed_readback,
         ))
     except Exception as exc:  # noqa: BLE001 -- on the CB path the restore status rides EVERY failure
@@ -2112,11 +2327,16 @@ def _seed_proven(seed, seed_readback):
             and seed_readback.get("row") == 1 and seed_readback.get("seed") == seed)
 
 
-def _mc_yield_block(values, compensator, at_bound, threshold, criterion_member, mc_pairing=False, *, seeded=False):
+def _mc_yield_block(values, compensator, at_bound, threshold, criterion_member, mc_pairing=False, *, seeded=False,
+                    airgap=False, airgap_at_bound=None):
     """The ``yield`` block of a ``monte_carlo`` run under ``threshold``, scored by the picker's ``stats``.
 
     ``dls_cb_group``: a trial fails when it is at a push bound or has no finite value. Any other compensator has no
     push bound: a trial fails only when it has no finite value. Never a guess: an unpairable list is a named reason.
+
+    ``airgap`` (air-gap run only; default off leaves every line below as it was): a trial also fails when the gap compensator
+    sits at its limit. The gap's per-trial flags ``airgap_at_bound`` are OR-ed with the push flags per trial; either side
+    unpairable gives ``yield: None`` / ``at_bound_unknown``, and ``failure_rule`` names the gap.
 
     ``mc_pairing`` (only the real engine Monte Carlo passes it): adds the binomial ``se`` and the
     ``pairing`` statement. The gauge (``_wfd_run``) calls this too and re-uses ONE set of draws, so it must not say
@@ -2127,9 +2347,17 @@ def _mc_yield_block(values, compensator, at_bound, threshold, criterion_member, 
     push = compensator == "dls_cb_group"
     block = {"threshold": threshold, "criterion": criterion_member,
              "failure_rule": "at_push_bound_or_untraceable" if push else "untraceable"}
+    if airgap:
+        block["failure_rule"] = ("at_push_or_airgap_bound_or_untraceable" if push else "at_airgap_bound_or_untraceable")
     if not isinstance(values, list) or not values:
         return _mc_pairing_keys(dict(block, **{"yield": None, "reason": "no_per_trial"}), mc_pairing, seeded)
-    if not push:
+    if airgap:
+        sides = [airgap_at_bound] + ([at_bound] if push else [])
+        if any(not isinstance(f, list) or len(f) != len(values) or not all(isinstance(x, bool) for x in f)
+               for f in sides):
+            return _mc_pairing_keys(dict(block, **{"yield": None, "reason": "at_bound_unknown"}), mc_pairing, seeded)
+        at_bound = [any(trial) for trial in zip(*sides)]
+    elif not push:
         at_bound = [False] * len(values)
     elif (not isinstance(at_bound, list) or len(at_bound) != len(values)
             or not all(isinstance(f, bool) for f in at_bound)):
@@ -2149,17 +2377,21 @@ def _mc_pairing_keys(block, on, seeded=False):
     return dict(block, se=se, se_kind=_MC_YIELD_SE_KIND, pairing=pairing, pairing_note=note)
 
 
-def _cb_group_report(text, cb_ctx, cb_spec, parsed, full, warnings):
+def _cb_group_report(text, cb_ctx, cb_spec, parsed, full, warnings, *, gap_run=False):
     """``(run_summary.cb_group, per-trial at-bound flags or None)`` for one ``dls_cb_group`` MC report; appends its
     warnings to ``warnings``. The flags are returned whatever ``full`` is (only their emission is gated on it).
 
     Saturation (per axis, D2) reads the MC statistics blocks' Minimum / Maximum; the at-bound counts and the
     per-trial flags (Amendment B) read the per-trial CPAR lines. Each is ``None`` when unprovable, with a
-    warning, never zero-filled.
+    warning, never zero-filled. ``gap_run`` (an air-gap COMP is in the run): the blocks are never read, the engine
+    mislabels their Nominal and folds it into Minimum / Maximum (measured), so the saturation reads the per-trial values.
     """
     cb1, eff = cb_ctx.layout["entry_cb"], cb_ctx.effective
-    tail = text[text.index("Monte Carlo Analysis:"):]
-    axes = _tc.cpar_saturation(_tc.parse_compensator_statistics(tail, extremes=True), cb1, eff)
+    if gap_run:
+        axes = _tc.cpar_saturation_from_trials(text, cb1, eff, n_expected=parsed.get("parsed_trial_count"))
+    else:
+        tail = text[text.index("Monte Carlo Analysis:"):]
+        axes = _tc.cpar_saturation(_tc.parse_compensator_statistics(tail, extremes=True), cb1, eff)
     tb = _tc.cpar_trial_bounds(text, cb1, eff, n_expected=parsed.get("parsed_trial_count"))
     for a in axes:
         counts = tb["axes"][a["par"]] if tb is not None else {"n_at_min": None, "n_at_max": None}
@@ -2693,6 +2925,7 @@ TOLERANCE_SPEC = ToolSpec(
         "sampling": "number",
         "cb_tilt": "object",
         "cb_group": "object",
+        "airgap": "object",                    # {surface, travel_mm}: _resolve_airgap enforces the inner shape
         "threshold": ("number", "array"),      # a JSON-Schema type list (a tuple: never aliased): quick_yield takes one number or one per field
         "cap_s": "number",
         "pupil": "number",
@@ -2700,17 +2933,17 @@ TOLERANCE_SPEC = ToolSpec(
         "baseline": "string",
     },
     description=(
-        "mode='sensitivity' gives per-parameter both-sign changes, "
-        "worst offenders, an RSS estimate and hotspots[]: the rows grouped by element, "
-        "cemented group or air gap, ranked by share of the RSS (quadrature) with "
+        "mode='sensitivity' gives both-sign changes, "
+        "RSS estimate and hotspots[]: the rows grouped by element, "
+        "cemented group or air gap, ranked by share of the RSS with "
         "contribution in criterion units; join hotspots across runs by key only when "
         "run_summary.topology_digest is equal, and compare runs only when budget_rule_id, "
         "criterion, compensator and sampling are equal. mode='monte_carlo' gives "
         "mean/std/best/worst + cumulative percentiles (trials, default 20; full=true adds "
-        "per-trial values; threshold adds a yield block, an untraceable or at-push-bound trial failing; capped at 10 s/trial plus 60 s unless cap_s is given, then reason capped, no statistics; an untraceable trial is the stall trigger; criterion='merit' with a DMFS row in the merit and element decenter/tilt rows is refused, merit_dmfs_with_element_tolerances). Both return run_summary. "
+        "per-trial values; threshold adds a yield block, an untraceable or at-push-bound trial failing; capped at 10 s/trial plus 60 s unless cap_s is given, then reason capped, no statistics; an untraceable trial is the stall trigger; criterion='merit' with a DMFS row in the merit and element decenter/tilt rows is refused, merit_dmfs_with_element_tolerances). "
         "mode='desensitize' (budget required) is the CONTROL recipe, not the main path: 10 DLS "
         "cycles against the top hotspot's perturbation (TSTX/TSTY/TTHI), then sensitivity again; "
-        "it CHANGES the prescription by design (reload to revert) and judges nothing; confirm "
+        "it CHANGES the prescription (reload to revert); confirm "
         "with monte_carlo dls. mode='pick_push' (budget, cb_group={decenter_mm}) picks the push compensator: "
         "the 3 eligible top decenter/tilt hotspots each get one capped dls_cb_group Monte Carlo on 'merit' "
         "(trials, default 200; a trial at the push limit fails), ranked by yield under threshold, else by P90; "
@@ -2723,7 +2956,7 @@ TOLERANCE_SPEC = ToolSpec(
         "max_term+min_term); or omit both for the legacy default, which has no tilt or "
         "irregularity rows (include_mechanical=true adds a conservative set). Of the 62 "
         "catalogue operands, 36 are perturbation operands: 29 in the real-change tier and 7 "
-        "that read a structural zero on a sequential system. Ground tolerance intent via "
+        "that read a structural zero. Ground tolerance intent via "
         "lookup_operand with domain='tolerance' (the structured tolerance catalog); calling "
         "lookup_operand without domain='tolerance' mis-routes to merit operands. For chapter "
         "context use search_reference. Criterion: 'wavefront' (RMS, waves; default), "
@@ -2736,12 +2969,12 @@ TOLERANCE_SPEC = ToolSpec(
         "never from sensitivity}; 'dls_cb_group' (same rules) takes cb_group={group, decenter_mm?, "
         "tilt_deg?}, at least one, lens units/degrees, mechanical: one group's lateral push and/or tilt; "
         "run_summary.cb_group marks an axis saturated when it hits both bounds; "
+        "airgap={surface, travel_mm} (DLS monte_carlo only): an internal air gap, +-travel_mm; a trial at its limit fails; run_summary.airgap has the nominal shift; "
         "no other compensator is admitted. Every criterion includes back-focus refocus: do not "
-        "tell the user as-built is better on that axis. sampling (default 4; 2 "
-        "under-resolves). A CB/NSC-required "
+        "tell the user as-built is better on that axis. sampling (default 4; 2 under-resolves). A CB/NSC-required "
         "operand is a labeled known_gap (run the rest unless strict=true); "
-        "TMCO analyses the current configuration only. GRIN: TPAR/TPAI take param, "
-        "disclosed in grin_perturbation. This CLEARS the "
+        "TMCO analyses the current configuration only. GRIN: TPAR/TPAI take param. "
+        "This CLEARS the "
         "Tolerance Data Editor and leaves the prescription untouched (except "
         "mode='desensitize'). Gotcha: tolerance a "
         "design LOADED from disk via load_design; an unsaved in-memory system gives "

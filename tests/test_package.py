@@ -14,11 +14,11 @@ import tomllib
 # VERSION-BEARING FIRST.  Pinned rather than globbed: a glob would take its universe from
 # the tree it grades.
 PACKAGES = {
-    "optivibe-harness": ("optivibe_harness", "optivibe_doctor"),
+    "optivibe-harness": ("optivibe_harness", "optivibe_doctor", "optivibe_viewer"),
     "optivibe-reference": ("optivibe_reference",),
 }
 
-# One distribution now ships two top-level packages, so "a distribution" and "a package"
+# One distribution ships three top-level packages, so "a distribution" and "a package"
 # are different sets and the walk needs both: the ROOT is a distribution's src/, the NAME
 # is a package the import system can be asked to walk.
 

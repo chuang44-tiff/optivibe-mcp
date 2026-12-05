@@ -16,7 +16,7 @@ path given. If `airy_radius.um` is null, skip the second render and say so under
 configuration; render again on a mismatch. The tool saves the data beside the image and names it in `data_path`. If
 `data_path` is null, read its `data_sidecar_failed:<reason>` flag, render again with the image path in a fresh sibling
 folder (`review_<n>` with the next free number), and if that fails too, say so under Receipt. Never retype the data. The image and the data file are the
-record of what you reviewed. Call no tool other than this render tool: it only reads the design.
+record of what you reviewed. Call no optical tool other than this render tool: it only reads the design.
 
 Read every file before you write anything. Each image's scale is fitted to its own configuration, so compare
 configurations by the numbers, never by how the curves look.
@@ -47,8 +47,8 @@ reference is the PRIMARY-wave chief ray (`primary_wave`), so the primary curve c
   shorter x axis (`tan.x`, `sag.x`): do not read the missing edge as perfect.
 - **Read the two fan images for different things.** The auto-scale image shows the largest error, often a spike at
   the pupil rim. The fixed-scale image (about three Airy radii) shows the body of the pupil, which the auto scale
-  flattens once a spike exists. A triangle at its edge marks a clipped sample; its value is in `beyond_scale` and
-  `fields`. Name the body terms from the fixed-scale image.
+  flattens once a spike exists. A triangle at its edge marks a clipped sample; its value is in `fields`, and
+  `beyond_scale` counts the clipped samples per panel. Name the body terms from the fixed-scale image.
 - **Say whether the form can be walked out of, by what dominates.** If the largest errors lie across the body of the
   pupil, in one or two terms you can name with a similar shape at every field, the form is readable: optimization
   can still move it, even when its error is the larger. A small rim turn does not change that. If instead the

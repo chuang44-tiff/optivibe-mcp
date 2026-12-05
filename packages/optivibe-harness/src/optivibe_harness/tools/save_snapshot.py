@@ -57,6 +57,12 @@ def save_snapshot(session, params):
         meta.setdefault("active_configuration", active_configuration)
     elif meta is None:
         meta = {"active_configuration": active_configuration}
+    # Store the wizard-block boundary with the saved file so
+    # load_design can restore it (preserve_custom survives a reload). Only when one exists.
+    _boundary = getattr(session, "_merit_wizard_boundary", None)
+    if isinstance(_boundary, dict) and isinstance(meta, dict):
+        meta = dict(meta)
+        meta["wizard_boundary"] = dict(_boundary)  # the session value is authoritative
 
     # D4 (persistence-workspace): prefer an explicitly-wired sink (back-compat); else
     # fall back to the session-default workspace sink (the bug-2 fix). The fallback

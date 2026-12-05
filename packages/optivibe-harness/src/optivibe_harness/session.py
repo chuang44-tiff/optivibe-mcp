@@ -217,9 +217,35 @@ _TOOLS_SLOT_OBS_SIGNATURE = (
     "measured: by POLICY, by analogy with a raising export, OptiVibe treats the engine "
     "as wedged, where saving, loading or starting a design was measured to block the "
     "engine or kill it.")
+#: Arm 3 (``open_check``): the slot check at engine open found the Tools slot
+#: unavailable on two fresh engines in a row, before any design call. Only the
+#: observation is stated; the save/load consequence class is the earlier measurement on a
+#: wedged slot. The arm itself was seen once in a real run and its cause
+#: was not reproduced live; that provenance stays here, out of the served text.
+_TOOLS_SLOT_OBS_OPEN_CHECK = (
+    "that a freshly opened engine's Tools slot was unavailable before any design call, "
+    "on two engines in a row. By POLICY OptiVibe treats the engine as wedged: on a "
+    "wedged slot, saving, loading or starting a design (SaveAs, LoadFile, New) was "
+    "measured to block the engine or kill it, while get_mtf, get_operand, "
+    "check_clearance, a system-file and aperture read, a lens-data edit with "
+    "read-back, merit-function add, evaluate, save and load, and loading a glass "
+    "catalog returned normally.")
 _TOOLS_SLOT_CANNOT_NAME_TEMPLATE = _TOOLS_SLOT_PROSE_HEAD + _SAVE_FOLDER_CANNOT_NAME_TAIL
 
 _TOOLS_SLOT_NAMED_TEMPLATE = _TOOLS_SLOT_PROSE_HEAD + _SAVE_FOLDER_NAMED_TAIL
+
+#: The open_check arm observed no native export, so its head reads "OptiVibe observed
+#: that ..." instead of "a native layout export ...". Same text otherwise.
+_TOOLS_SLOT_OPEN_CHECK_HEAD = _TOOLS_SLOT_PROSE_HEAD.replace(
+    "OptiVibe observed a native layout export {observation}",
+    "OptiVibe observed {observation}")
+_TOOLS_SLOT_OPEN_CHECK_CANNOT_NAME_TEMPLATE = (
+    _TOOLS_SLOT_OPEN_CHECK_HEAD + _SAVE_FOLDER_CANNOT_NAME_TAIL)
+_TOOLS_SLOT_OPEN_CHECK_NAMED_TEMPLATE = _TOOLS_SLOT_OPEN_CHECK_HEAD + _SAVE_FOLDER_NAMED_TAIL
+
+#: Seconds the open-time slot check may take before it counts as "not healthy"
+#: [measured: 3.1-5.9 ms to open, 6.5-6.7 ms to close, on 3 of 3 fresh engines].
+_OPEN_SLOT_CHECK_TIMEOUT_S = 10.0
 
 #: The ARM-NEUTRAL CONSTANT fallback: no workspace_root and no arm is interpolated
 #: into it; its observation clause says only what every latch shares.
@@ -356,9 +382,16 @@ class ZemaxSession:
         # [measured: R-6, "a NEW session" was the only recovering rung]). ``close()``
         # never clears it. T-LATCH-7 pins the write sites.
         self._tools_slot_wedged = False
-        # Which arm latched ("raised" | "signature"); written at the same sites.
+        # Which arm latched ("raised" | "signature" | "open_check"); written at the same sites.
         self._tools_slot_arm = None
+        # The last open-time slot check: {"attempt", "healthy", "outcome", "ms",
+        # "reopened"}; None before any open. Reporting only, never read as a gate.
+        self._open_slot_check = None
+        self._open_slot_check_timeout_s = _OPEN_SLOT_CHECK_TIMEOUT_S
         self._closed = False
+        # Set when the application close was already attempted (a restored survivor of
+        # an unconfirmed reopen teardown): a later close does the PID teardown only.
+        self._app_close_attempted = False
         self._tracked = {}  # {pid: create_time} — only PIDs WE spawned
         self._unresolved = {}  # {pid: create_time} — parent unreadable; NO kill authority
         # PIDs promoted from ``_unresolved``: each was admitted only by a diff against
@@ -674,7 +707,7 @@ class ZemaxSession:
         return self._tools_slot_wedged
 
     def observe_tools_slot(self, *, run_raised, close_returned,
-                           is_running_after_close) -> str:
+                           is_running_after_close, open_check_failed=False) -> str:
         """Record ONE native-export slot observation; LATCH on positive evidence only.
 
         Returns ``TOOLS_SLOT_{WEDGED,CLEAR,UNKNOWN}``. The SOLE writer of
@@ -687,6 +720,10 @@ class ZemaxSession:
                   ABSENT/UNREADABLE band (Close() raised, returned a non-bool, or
                   returned False with IsRunning unreadable / not True): NO latch
           clear   otherwise.
+
+        Arm 3 (``open_check_failed is True``, tested after arms 1 and 2): the open-time
+        slot check found a fresh engine's slot unavailable on two engines in a row.
+        ``_finish_open_with_slot_check`` (run by ``_open_locked``) is its only caller.
 
         Arm 1 [measured: 6 of 6 raising runs wedged the
         slot; 0 healthy runs raised]. Arm 2 [measured: the R-6 post-raise signature;
@@ -708,6 +745,8 @@ class ZemaxSession:
                 arm = "raised"
             elif close_returned is False and is_running_after_close is True:
                 arm = "signature"
+            elif open_check_failed is True:
+                arm = "open_check"
             elif close_returned is not True:
                 return TOOLS_SLOT_UNKNOWN
             else:
@@ -746,13 +785,20 @@ class ZemaxSession:
                 observation = _TOOLS_SLOT_OBS_RAISED
             elif arm == "signature":
                 observation = _TOOLS_SLOT_OBS_SIGNATURE
+            elif arm == "open_check":
+                observation = _TOOLS_SLOT_OBS_OPEN_CHECK
             else:
                 return TOOLS_SLOT_WEDGED_CANNOT_NAME_MESSAGE
+            if arm == "open_check":
+                named = _TOOLS_SLOT_OPEN_CHECK_NAMED_TEMPLATE
+                cannot = _TOOLS_SLOT_OPEN_CHECK_CANNOT_NAME_TEMPLATE
+            else:
+                named = _TOOLS_SLOT_NAMED_TEMPLATE
+                cannot = _TOOLS_SLOT_CANNOT_NAME_TEMPLATE
             root = getattr(self, "workspace_root", None)
             if isinstance(root, str) and root.strip():
-                return _TOOLS_SLOT_NAMED_TEMPLATE.format(
-                    observation=observation, root=root)
-            return _TOOLS_SLOT_CANNOT_NAME_TEMPLATE.format(observation=observation)
+                return named.format(observation=observation, root=root)
+            return cannot.format(observation=observation)
         except Exception:  # noqa: BLE001 — the builder must never raise
             return TOOLS_SLOT_WEDGED_CANNOT_NAME_MESSAGE
 
@@ -839,8 +885,17 @@ class ZemaxSession:
                 return self
             return self._open_locked()
 
-    def _open_locked(self):
+    def _open_locked(self, _retry=None):
         """The open body, assumed to run while ``_lock`` is held.
+
+        OPEN-TIME SLOT CHECK (wedge-at-open): after the commit, ``_open_slot_probe``
+        opens and closes ONE batch ray trace on the fresh engine. Unhealthy on the
+        first engine: ``_close_locked`` reaps it and this body runs ONCE more (the
+        private ``_retry`` carries the first pass's baseline and pre-create instant, so
+        the / provenance invariants hold across both
+        engines). Unhealthy again: the latch (``observe_tools_slot``, arm
+        ``open_check``) and the open still SUCCEEDS. A connect failure on the second
+        engine raises from ``open()`` like any connect failure.
 
         The baseline PID set + the pre-create instant are captured EXACTLY
         ONCE, before the FIRST connect attempt — NOT re-snapshotted per retry. A
@@ -875,9 +930,14 @@ class ZemaxSession:
         # baseline snapshot iterates all processes and can take time, so capture
         # ``pre_create_time`` AFTER it (closer to the actual create call) to keep
         # the "ours" provenance window as tight as possible.
-        baseline = process_reaper.snapshot_engine_pids()
-        baseline_pids = set(baseline.keys())
-        pre_create_time = time.time()
+        if _retry is not None:
+            baseline = _retry["baseline"]
+            baseline_pids = set(baseline.keys())
+            pre_create_time = _retry["pre_create_time"]
+        else:
+            baseline = process_reaper.snapshot_engine_pids()
+            baseline_pids = set(baseline.keys())
+            pre_create_time = time.time()
         # the hang-watchdog §1.2: persist baseline + pre_create_time on the session
         # NOW (at the loop top), BEFORE any attempt — not only on a successful
         # commit. So _close_locked's _abandoned_connect_sweep can always re-diff
@@ -899,6 +959,7 @@ class ZemaxSession:
         unresolved_acc = {}
 
         last_exc = None
+        committed = False
         for attempt in range(self._max_connect_retries):
             app = None
             try:
@@ -974,6 +1035,7 @@ class ZemaxSession:
                 # liveness signal, and used to be dropped as a local.
                 self._connection = connection
                 self._closed = False
+                self._app_close_attempted = False
                 self._baseline = set(baseline_pids)
                 self._retry_attribution(unresolved_acc, tracked_acc)
                 self._tracked = dict(tracked_acc)
@@ -1006,7 +1068,8 @@ class ZemaxSession:
                 # the hang-watchdog §4.2: durable breadcrumb on a slow-but-healthy
                 # open (e.g. 18 s under a 30 s timeout). NEVER raises (_log is guarded).
                 self._log_slow_open(open_start)
-                return self
+                committed = True
+                break
             except Exception as exc:  # noqa: BLE001 — reap half-open + retry/backoff
                 last_exc = exc
                 # Reap whatever THIS attempt spawned. Re-diff (same provenance
@@ -1044,6 +1107,11 @@ class ZemaxSession:
                 if attempt < self._max_connect_retries - 1:
                     time.sleep(0.5 * (2 ** attempt))
 
+        if committed:
+            # OUTSIDE the try: a failure here must never reap-and-retry the connect loop.
+            return self._finish_open_with_slot_check(
+                baseline, pre_create_time, first_pass=_retry is None)
+
         # the hang-watchdog §4.2: breadcrumb on BOTH terminal paths.
         # This is the EXHAUSTED-prompt-retries terminal raise (NOT a timeout — a timeout
         # fails fast earlier with timed_out=True). It is NOT a timeout, so timed_out=False:
@@ -1056,6 +1124,110 @@ class ZemaxSession:
             f"ZOS-API connect failed after {self._max_connect_retries} attempts: "
             f"{last_exc}"
         )
+
+    def _open_slot_probe(self):
+        """``(healthy, outcome)`` for a fresh engine's Tools slot: healthy iff
+        ``OpenBatchRayTrace()`` returns a tool AND its ``Close()`` returns the literal
+        ``True``. Runs under the watchdog; None / a raise / a non-True Close / a timeout
+        is "not healthy". NEVER raises."""
+        # Bind THIS engine's app before the worker starts. A leaked worker that
+        # resumes after a reopen must reach only the engine it was started for.
+        # Only the plain attribute read happens here; ``PrimarySystem.Tools`` is a live
+        # remoting access that can hang, so it is resolved INSIDE the watchdog worker.
+        app = self._app
+
+        def _probe():
+            if app is None:
+                return "none"
+            tools = app.PrimarySystem.Tools
+            tool = tools.OpenBatchRayTrace()
+            if tool is None:
+                return "none"
+            return "ok" if tool.Close() is True else "close_not_true"
+        try:
+            status, value = _run_with_watchdog(_probe, self._open_slot_check_timeout_s)
+        except Exception as exc:  # noqa: BLE001 - the probe must never raise
+            return False, f"error:{type(exc).__name__}"
+        if status == "timeout":
+            return False, "timeout"
+        if status == "error":
+            return False, f"error:{type(value).__name__}"
+        return value == "ok", value
+
+    def _finish_open_with_slot_check(self, baseline, pre_create_time, *, first_pass):
+        """Run the open-time slot check on the engine just committed; reopen once on
+        the first engine; latch (arm ``open_check``) if the second is also unhealthy.
+        Returns ``self``. The check and its recording never raise."""
+        t0 = time.perf_counter()
+        try:
+            healthy, outcome = self._open_slot_probe()
+        except Exception as exc:  # noqa: BLE001
+            healthy, outcome = False, f"error:{type(exc).__name__}"
+        try:
+            self._open_slot_check = {
+                "attempt": 1 if first_pass else 2, "healthy": bool(healthy),
+                "outcome": outcome,
+                "ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "reopened": not first_pass}
+        except Exception:  # noqa: BLE001
+            pass
+        if healthy:
+            return self
+        if first_pass:
+            # Reap THIS engine, then open once more against the SAME baseline and
+            # pre-create instant: a survivor of a failed reap is still visible to the
+            # second pass's diff, so it stays tracked and never folds into the baseline.
+            app1, conn1 = self._app, self._connection
+            self._close_locked(watch_close_s=self._open_slot_check_timeout_s)
+            # Open a second engine only once the first is CONFIRMED gone. A
+            # survivor we cannot see in the next snapshot would otherwise be an
+            # orphan beside engine 2. Refuse instead: keep it tracked, keep its
+            # ledger record, keep the session on it, and latch.
+            survivors = self._unconfirmed_teardown()
+            if survivors:
+                self._restore_after_unconfirmed_teardown(app1, conn1, survivors)
+                self.observe_tools_slot(run_raised=False, close_returned=None,
+                                        is_running_after_close=None,
+                                        open_check_failed=True)
+                return self
+            # Teardown CONFIRMED: only now drop the replaced engine's ledger records.
+            try:
+                from . import engine_ledger
+                engine_ledger.unrecord([int(p) for p in self._tracked.keys()])
+            except Exception:  # noqa: BLE001 - best-effort hygiene
+                pass
+            return self._open_locked(_retry={
+                "baseline": baseline, "pre_create_time": pre_create_time})
+        self.observe_tools_slot(run_raised=False, close_returned=None,
+                                is_running_after_close=None, open_check_failed=True)
+        return self
+
+    def _unconfirmed_teardown(self):
+        """PIDs of the engine just closed that are still alive after the reap. A PID
+        we track or hold unresolved counts; a failed poll counts as alive.
+        NEVER raises."""
+        try:
+            pids = list(self._tracked.keys()) + list(self._unresolved.keys())
+            if not pids:
+                return []
+            gone, _secs = process_reaper.poll_pids_gone(pids, timeout_s=0.5)
+            return [] if gone else pids
+        except Exception:  # noqa: BLE001
+            return list(self._tracked.keys())
+
+    def _restore_after_unconfirmed_teardown(self, app, connection, survivors):
+        """The first engine could not be confirmed gone: undo the close bookkeeping so
+        the session still owns it (``close()`` will reap it later) and its ledger
+        record survives (it is never removed on this path). NEVER raises."""
+        self._app = app
+        self._connection = connection
+        self._closed = False
+        # Its application close was already attempted (bounded); close() must not
+        # issue a second, unbounded one.
+        self._app_close_attempted = True
+        self._log(f"ZemaxSession: engine pid(s) {survivors} not confirmed gone after the "
+                  "open-time reopen teardown; no second engine is started.",
+                  intent="engine_open", call="open")
 
     def _attributable(self, spawned, *, log=True, unresolved=None):
         """: the SUBSET of ``spawned`` ({pid: ProcInfo}) this process can
@@ -1270,8 +1442,12 @@ class ZemaxSession:
         with self._lock:
             self._close_locked()
 
-    def _close_locked(self):
-        """The close body, assumed to run while ``_lock`` is held."""
+    def _close_locked(self, *, watch_close_s=None):
+        """The close body, assumed to run while ``_lock`` is held.
+
+        ``watch_close_s`` (the open-time reopen path only): run ``CloseApplication``
+        under the watchdog for that many seconds and, on a timeout, carry on to the PID
+        teardown below. Every other caller keeps the direct, unwatched call."""
         if self._closed:
             # Idempotent for the engine handle (no 2nd CloseApplication), but PID-only
             # recovery of retained unresolved identities must survive a first close.
@@ -1281,9 +1457,14 @@ class ZemaxSession:
         # Flip closed FIRST so any concurrent app/system access guards out cleanly
         # even though CloseApplication is async.
         self._closed = True
-        if app is not None:
+        if app is not None and not self._app_close_attempted:
             try:
-                app.CloseApplication()
+                if watch_close_s is None:
+                    app.CloseApplication()
+                else:
+                    # A leaked worker on a timeout is harmless: the PID reap below
+                    # is what ends the engine.
+                    _run_with_watchdog(app.CloseApplication, watch_close_s)
             except Exception:  # noqa: BLE001 — double-close / transport-loss is fine
                 pass
         self._resolve_unresolved()
@@ -1298,11 +1479,15 @@ class ZemaxSession:
         # a correctness dependency.) The hard-kill path deliberately never reaches here
         # — that is the whole point; the record survives so the next boot
         # reclaims.
-        try:
-            from . import engine_ledger
-            engine_ledger.unrecord([int(p) for p in self._tracked.keys()])
-        except Exception:  # noqa: BLE001 — unrecord is best-effort hygiene; never raise
-            pass
+        # The open-time reopen path (watch_close_s) defers this until its teardown is
+        # confirmed, so an unconfirmed survivor keeps its record.
+        if watch_close_s is None:
+            try:
+                from . import engine_ledger
+                engine_ledger.unrecord([int(p) for p in self._tracked.keys()])
+            except Exception:  # noqa: BLE001 — unrecord is best-effort hygiene; never raise
+                pass
+        self._app_close_attempted = False
         self._app = None
         # Drop the retained connection alongside the handle. ``_channel_dead`` is
         # DELIBERATELY NOT cleared here: close() nulls ``_app``, which

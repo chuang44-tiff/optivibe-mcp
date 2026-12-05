@@ -1,0 +1,9 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "run-viewer",
+      "url": "http://localhost:8765"
+    }
+  ]
+}

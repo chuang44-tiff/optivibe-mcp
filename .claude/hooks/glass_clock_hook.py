@@ -27,6 +27,20 @@ Registrations (settings.json hooks):
                                          mcp__optivibe__trial_glass_swaps|mcp__optivibe__load_design)
     python "$CLAUDE_PROJECT_DIR/.claude/hooks/glass_clock_hook.py" enforce stop       (Stop)
 
+Subagents: a subagent shares its parent's session_id, so its trial calls would land in the
+parent's log and make the parent's Stop block on a sweep it does not run. The discriminator is the `agent_id` field:
+the Claude Code hooks docs (https://code.claude.com/docs/en/hooks.md) say a hook that fires for a tool call made
+INSIDE a subagent carries the common input fields `agent_id` and `agent_type`, and a main-conversation call carries
+neither. `post` therefore records nothing for a payload with a non-empty `agent_id`. `Stop` fires only for the main
+agent (a subagent's own end is SubagentStop, not registered here), so `prompt` and `stop` are unchanged.
+
+The glass-trial runner is the one exception. A payload whose `agent_type` is RUNNER_AGENT, the shipped
+`.claude/agents/glass-trial-runner.md`, is the parent's own delegated sweep and is logged like a main-agent call. No
+payload field tells a runner dispatched by the main agent from one dispatched by another subagent, so both are logged.
+
+Rows of a failed but restored call: a trial call that is not `ok` but reports
+`restored: true` keeps its candidate and control paths, so a keep loaded from those rows owes its partner re-try.
+
 Stdlib only (Python 3.9). Fails open: any error -> exit 0, no output, an error event in the log if it can be written.
 Trials, keeps, owed debt and coverage are recomputed from the session log on every call; only the Stop-block count
 is per prompt (blocks with t >= t0).
@@ -46,6 +60,7 @@ DEFAULT_BUDGET_MIN = 60.0
 DEFAULT_BUDGET_S = DEFAULT_BUDGET_MIN * 60.0
 MAX_BLOCKS = 2
 TRIAL_TOOL = "mcp__optivibe__trial_glass_swaps"
+RUNNER_AGENT = "glass-trial-runner"  # equals the shipped agent file's `name` (pinned by a test)
 LOAD_TOOL = "mcp__optivibe__load_design"
 LOG_NAME = "glass_clock_log.jsonl"
 LOCK_NAME = "glass_clock_log.lock"
@@ -168,11 +183,12 @@ def state(events, t0=None):
         if k == "trial":
             pending = None
             st["n_trials"] += 1
-            if ev.get("ok"):
-                st["longest"] = max(st["longest"], float(ev.get("dur_s") or 0.0))
+            if ev.get("ok") or ev.get("rows"):
                 if ev.get("coverage"):
                     st["coverage"] = ev["coverage"]
                     slots = ev["coverage"].get("slots") or slots
+            if ev.get("ok"):
+                st["longest"] = max(st["longest"], float(ev.get("dur_s") or 0.0))
                 if st["owed"] and set(ev.get("slots_tried") or []) & set(st["owed"]):
                     st["owed"], st["owed_after"] = [], []
         elif k == "load":
@@ -315,7 +331,7 @@ def locked(sdir):
             os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
             held = True
             break
-        except FileExistsError:
+        except (FileExistsError, PermissionError):  # Windows: PermissionError while a peer deletes the lock
             try:
                 if time.time() - os.path.getmtime(path) > LOCK_STALE_S:
                     os.remove(path)
@@ -374,10 +390,13 @@ def handle_post(data, mode, now, budget_s, sdir):
         if ok:
             slots += surfaces([t.get("swaps") for t in res.get("trials") or [] if isinstance(t, dict)])
         slots = sorted(set(slots))
-        cands, controls = candidate_maps(res) if ok else ({}, [])
+        rows = ok or (bool(env.get("ok")) and res.get("restored") is True)  # failed but restored
+        cands, controls = candidate_maps(res) if rows else ({}, [])
         ev = {"kind": "trial", "t": now, "dur_s": float(data.get("duration_ms") or 0.0) / 1000.0, "ok": ok,
-              "slots_tried": slots, "coverage": res.get("coverage") if ok else None,
+              "slots_tried": slots, "coverage": res.get("coverage") if rows else None,
               "candidates": cands, "controls": controls}
+        if rows and not ok:
+            ev["rows"] = True  # failed but restored: its rows and slot list stand; its time and tries do not count
     elif tool == LOAD_TOOL:
         path = (data.get("tool_input") or {}).get("path", "")
         kind, slots = classify_load(read_log(sdir), path)
@@ -421,6 +440,13 @@ def main(argv):
         if mode == "off" or budget_s <= 0:
             return 0
         data = json.loads(sys.stdin.read())
+        # A subagent shares its parent's session_id, so its trial/load calls would land in the
+        # parent's log. The hooks docs (https://code.claude.com/docs/en/hooks.md) put `agent_id` and `agent_type` in
+        # the common input of a hook fired for a call made INSIDE a subagent, and neither in a main-conversation call.
+        # Return before the state dir, the lock or the log is touched: nothing is recorded for a subagent, except the
+        # named glass-trial runner, whose trials are the parent's own delegated sweep.
+        if which == "post" and data.get("agent_id") and data.get("agent_type") != RUNNER_AGENT:
+            return 0
         sdir = state_dir(data.get("session_id"))
         fn = HANDLERS[which]
         if which == "prompt":

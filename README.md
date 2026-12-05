@@ -248,6 +248,14 @@ The repository includes a few Claude Code skills for common tasks:
 | `bench-catalog` | Benchmark and rank a folder of lens designs against a target spec or each other |
 | `zos-api-debug` | Troubleshoot OpticStudio connection / license errors |
 
+The skills are examples, not a fixed pipeline: combine them as your design needs, for example ask the
+agent to run the tolerance skill once you have a form. Some hand work to the subagents in
+`.claude/agents/` (a glass search, a trial runner, a colour reader and the two reviewers), which call only
+the tools their files list.
+
+If you already have a skill with the same name in `~/.claude/skills` (for example `optimize-loop`), Claude
+Code loads yours instead of the shipped one. Rename or remove it to use the shipped skill.
+
 ## Status
 
 Experimental, early-stage and provided as-is; expect rough edges. It has been developed

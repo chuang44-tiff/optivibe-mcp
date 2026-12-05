@@ -55,6 +55,7 @@ STRAGGLER_ITER = 5000                    # extra iterations for the draws still 
 NEG_EPS = 1e-12                          # total RMS^2 below -NEG_EPS waves^2 is an invalid model
 FOLD_WARN, FOLD_REFUSE = 0.05, 0.10
 DELTA0_WARN, DELTA0_REFUSE = 0.003, 0.05
+DELTA0_FLOOR_RMS2 = 2e-4                 # waves^2; a composite gap this small is admitted at any rel
 MAX_TRIALS = 200000
 N_SIGMA = 2.0
 COMPOSITION = "own_drop"
@@ -510,17 +511,20 @@ def composite(pack, X, Z_fn):
 
 
 def delta0(pack, composite_rms2_nominal):
-    """The nominal match rule: ``(delta0_rms2 | None, verdict)``; verdict 'ok' (<= 0.3 %), 'offset' (<= 5 %) or a refusal."""
+    """The nominal match rule: ``(delta0_rms2 | None, verdict)``; verdict 'ok' (<= 0.3 %), 'offset' (<= 5 %, or any
+    relative gap whose absolute gap ``|nat^2 - comp^2|`` is <= ``DELTA0_FLOOR_RMS2`` waves^2) or a refusal (both over)."""
     nat = pack.nominal
     if nat <= 0:
         return None, refuse(FAMILY_COMPOSITE, "the native nominal criterion is zero")
     rel = abs(math.sqrt(max(composite_rms2_nominal, 0.0)) - nat) / nat
     if rel <= DELTA0_WARN:
         return None, "ok"
-    if rel <= DELTA0_REFUSE:
+    gap = abs(nat * nat - composite_rms2_nominal)
+    if rel <= DELTA0_REFUSE or gap <= DELTA0_FLOOR_RMS2:
         return nat * nat - composite_rms2_nominal, "offset"
-    return None, refuse(FAMILY_COMPOSITE, "the gauge composite differs from the native nominal by %.1f %% (> 5 %%)"
-                        % (100 * rel))
+    return None, refuse(FAMILY_COMPOSITE, "the gauge composite differs from the native nominal by %.1f %% (> %.0f %%) and "
+                        "by %.2e waves^2 (> the %.0e waves^2 floor); this lens's nominal is outside the gauge's model: use "
+                        "mode=\"sensitivity\" for its nominal reading." % (100 * rel, 100 * DELTA0_REFUSE, gap, DELTA0_FLOOR_RMS2))
 
 
 def folded_share(pack):

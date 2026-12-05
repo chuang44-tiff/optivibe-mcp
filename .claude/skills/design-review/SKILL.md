@@ -36,8 +36,8 @@ un-graded, and say in the report which columns have no target behind them.
 
 Pull these through the ZOS-API typed analyses, in order:
 
-1. **System info** — EFL, F-number, total track length, surface count,
-   wavelengths, field set.
+1. **System info** — `get_first_order` for EFL, F-number and total track; `get_system_info` for the
+   surface, field and wavelength counts, the title, the mode and the aperture.
 2. **Prescription** — surface-by-surface radii, thicknesses, glasses.
 3. **Spot** — RMS and GEO spot size for ALL fields.
 4. **MTF** — MTF curves for ALL fields (report at two representative
@@ -46,9 +46,10 @@ Pull these through the ZOS-API typed analyses, in order:
 
 Run steps 1-2 first (fast prescription reads), then 3-5 (heavier analyses).
 
-`get_mtf` may return **one more data series than you have fields** — the extra one
-is the diffraction limit, not a field. Check the series count against the field
-count before you map them, and label the limit as the limit.
+`get_mtf` may return **one more data series than you have fields**. When the result reports
+`diffraction_limit_shown` true, series 0 is the diffraction limit, not a field; when it is false,
+series 0 is the first field; when it is null, do not map the series by position. Label the limit
+as the limit.
 
 ### Step 3: Output report
 
@@ -75,7 +76,7 @@ count before you map them, and label the limit as the limit.
 - Diffraction limited: YES/NO
 
 ### Manufacturability (read-only ratios — bring your own bands)
-- Min center / edge thickness and aspect ratios as raw numbers (from `check_clearance`).
+- Min center / edge thickness as raw numbers (from `check_clearance`); no aspect ratio is reported.
 - No baked verdict — these are prompts for the user's judgement.
 
 ### Verdict: [PASS / NEEDS WORK / FAIL]

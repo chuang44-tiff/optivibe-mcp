@@ -178,6 +178,7 @@ def _build_row(rec):
         "status": STATUS_NAMES.get(rec.get("status_code")),
         **{k: rec.get(k) for k in _BUILD_KEYS},
         "it": rec.get("it") or [],
+        "td": rec.get("td"),   # raw TD line (D0, D1, D2, E0, E1, lam_tk, T_ref) or None
     }
 
 
@@ -349,6 +350,7 @@ CREATE TABLE glass (
     alkali        REAL,
     phosphate     REAL,
     it            TEXT,
+    td            TEXT,
     PRIMARY KEY (catalog, name)
 )
 """
@@ -404,8 +406,8 @@ def build_glass_db(catalog_json_path, conn):
             "INSERT INTO glass (catalog, name, formula, formula_name, cd, "
             "min_wave, max_wave, nd_stored, vd_stored, delta_pg_f, nd, ng, nf, "
             "nc, vd, pg_f, nd_valid, pg_f_valid, provenance, status, tce, "
-            "relative_cost, climate, stain, acid, alkali, phosphate, it) "
-            "VALUES (" + ", ".join("?" * 28) + ")",
+            "relative_cost, climate, stain, acid, alkali, phosphate, it, td) "
+            "VALUES (" + ", ".join("?" * 29) + ")",
             (
                 row["catalog"],
                 row["name"],
@@ -429,6 +431,7 @@ def build_glass_db(catalog_json_path, conn):
                 row.get("status"),
                 *(row.get(k) for k in _BUILD_KEYS),
                 json.dumps(row["it"]) if row.get("it") is not None else None,
+                json.dumps(row["td"]) if row.get("td") is not None else None,
             ),
         )
     conn.commit()

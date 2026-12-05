@@ -43,12 +43,12 @@ hides inherits the defect.
 
 ### Step 2 — Dispatch the reviewer
 
-ONE general-purpose subagent per review, dispatched in the FOREGROUND — `run_in_background` unset or false — and the loop does not advance until the reply is in hand: a BACKGROUNDED
+ONE `vision-reviewer` subagent (`subagent_type: vision-reviewer`; stop and say so if it is not installed) per review, dispatched in the FOREGROUND — `run_in_background` unset or false — and the loop does not advance until the reply is in hand: a BACKGROUNDED
 reviewer cannot gate the round it was dispatched for, and its permission prompts are refused unasked. Per-reviewer scratchpad directory review_<call_index>/. The DISPATCH instructs
 the reviewer to WRITE its raw reply verbatim to review_<call_index>/reply_raw.json — INSIDE its own scratchpad directory, NOT beside the PNG — BEFORE returning; on receipt, verify the returned message is BYTE-IDENTICAL to that file. A reply has
-already reached the driver's context by the moment the driver could write it, so the SAVE is the reviewer's act and byte-identity is the record's proof. Read reviewer-prompt.md beside
-this file. If that file is missing, STOP and say so; never improvise a reviewer prompt. Fill direction_classes from the nine classes in the VISION_FINDING_CLASSES block below,
-design_intent from your own one-line statement of what the lens is supposed to be, reply_path with that same review_<call_index>/reply_raw.json resolved against this run's working directory, and the other seven from Step 1 — TOKEN SUBSTITUTION over the ten declared names, never str.format. THE RENDERED PROMPT IS THE ONLY DOCUMENT THE REVIEWER READS: a constraint stated here and not in it did not reach the reviewer, which is why the write-scope rule lives in the sibling and not in this step.
+already reached the driver's context by the moment the driver could write it, so the SAVE is the reviewer's act and byte-identity is the record's proof. Resolve the absolute path of reviewer-prompt.md beside
+this file (you do not read it). If that file is missing, STOP and say so; never improvise a reviewer prompt. Fill direction_classes from the nine classes in the VISION_FINDING_CLASSES block below,
+design_intent from your own one-line statement of what the lens is supposed to be, reply_path with that same review_<call_index>/reply_raw.json resolved against this run's working directory, and the other seven from Step 1. The dispatch is line 1 `OPTIVIBE_VISION_REVIEW_V1`, line 2 the absolute path of `reviewer-prompt.md`, then the ten declared names as `NAME: value` lines; the reviewer reads the prompt file and substitutes. THE PROMPT FILE IS THE ONLY DOCUMENT THE REVIEWER READS: a constraint stated here and not in it did not reach the reviewer, which is why the write-scope rule lives in the sibling and not in this step. **Reuse:** keep the `agentId` the reviewer returns. The next review, of a different candidate, is a `SendMessage` to that id with the same bindings, and you make no call that changes the lens and no `promote_best` until the reply is in. Dispatch a fresh `Agent` instead when the instance has done 2 reviews, you do not know its id, `SendMessage` errors, the reply is unusable, or this is a second pass on the same candidate (Step 3's round 2).
 
 ### Step 3 — The loop
 

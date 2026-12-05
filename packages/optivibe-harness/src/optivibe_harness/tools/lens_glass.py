@@ -189,6 +189,46 @@ def _ambiguous_binding_warnings(system):
     return out
 
 
+def _copies_match(first_catalog, requested_catalog, glass):
+    """Do the two catalogs' copies of ``glass`` match?
+
+    True/False on EXACT equality of ``formula``, every dispersion coefficient (``cd``),
+    ``nd`` and ``vd``; ``None`` when either copy cannot be read (never guessed).
+    """
+    conn = None
+    try:
+        from optivibe_reference.glass_build import open_glass_catalog
+        from optivibe_reference.tools import lookup_glass as _lk
+        conn = open_glass_catalog()
+
+        def _read(cat):
+            key = _catalog_key(cat)
+            for candidate in (cat, key, key + ".AGF"):
+                rows = _lk._select_rows(conn, glass, candidate)
+                if len(rows) == 1:
+                    d = _lk._row_to_dict(rows[0])
+                    cd = _lk._parse_cd(d["cd"])
+                    fields = (d["formula"], tuple(cd), d["nd"], d["vd"])
+                    # an empty cd or a missing formula/nd/vd is an unreadable copy, not a value
+                    if not cd or any(v is None for v in (d["formula"], d["nd"], d["vd"])):
+                        return None
+                    return fields
+            return None
+
+        a, b = _read(first_catalog), _read(requested_catalog)
+        if a is None or b is None:
+            return None
+        return a == b
+    except Exception:  # noqa: BLE001 -- an unreadable copy is reported as null, never guessed
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def _requested_catalog(catalogs, glass, requested, auto_load):
     """Resolve and check a caller-named ``catalog`` BEFORE any mutation.
 
@@ -213,11 +253,23 @@ def _requested_catalog(catalogs, glass, requested, auto_load):
             + (f"; in-use catalogs holding it: {holders}" if holders else ""))
     holders = _in_use_holders(catalogs, glass)
     if holders and _catalog_key(holders[0]) != _catalog_key(canon_cat):
-        raise ToolParamError(
+        # Say whether the two copies' data match.
+        copies_match = _copies_match(holders[0], canon_cat, canonical)
+        if copies_match is True:
+            verdict = (f"the two copies hold identical dispersion data, so the bare call "
+                       f"binding {holders[0]} gives the same glass.")
+        elif copies_match is False:
+            verdict = (f"the copies differ; no supported way to bind {canon_cat} exists in "
+                       "this session.")
+        else:
+            verdict = "whether the two copies match could not be read."
+        err = ToolParamError(
             f"{holders[0]}, in use ahead of {canon_cat}, also holds {canonical}; the engine "
             f"binds the first in-use catalog holding a name, so it would bind {holders[0]}, "
             f"not {canon_cat}. Nothing was written. The order cannot be changed here: "
-            "removing a catalog re-binds every surface whose glass it held.")
+            f"removing a catalog re-binds every surface whose glass it held. {verdict}")
+        err.copies_match = copies_match
+        raise err
     needs_load = not bool(catalogs.IsCatalogInUse(canon_cat))
     if needs_load and not auto_load:
         raise ToolParamError(
@@ -363,6 +415,9 @@ def substitute_glass(session, params):
     # Validated: write the canonical spelling, then re-fetch + read back.
     row = lde.GetSurfaceAt(surface)
     previous = _base_token(row.Material or "")
+    # The catalog bound BEFORE the write, for the result's previous_catalog. An air
+    # surface (empty material) has none; an unreadable binding reads None (_bound_catalog never raises).
+    previous_catalog = _bound_catalog(row) if previous else None
     row.Material = canonical
     row = lde.GetSurfaceAt(surface)
     actual = str(row.Material)
@@ -387,7 +442,11 @@ def substitute_glass(session, params):
         )
 
     result = {"surface": surface, "material": canonical,
-              "catalog": bound if bound is not None else catalog}
+              "catalog": bound if bound is not None else catalog,
+              # What the surface held before this call (null for an air surface), so a
+              # reader of the reply can tell which way a trial went. The restore path above keeps using `previous`.
+              "previous_material": previous or None,
+              "previous_catalog": previous_catalog}
     if bound is None:
         result["catalog_unverified"] = True
     if requested is not None:

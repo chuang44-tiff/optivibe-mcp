@@ -1,0 +1,1044 @@
+"""Live run viewer: a read-only localhost page over a run folder.
+
+Usage: optivibe-viewer [run folder] [--port 8765] [--idle 180] [--transcript FILE] [--quit-unviewed MIN]
+       optivibe-viewer --browse [ROOT ...] [--port 8780] [--idle 180]     (past-run inspection: a run list over the roots)
+"""
+import sys
+import argparse, ast, collections, glob, hashlib, importlib.util, json, math, os, re, stat, threading, time
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RO = tuple("analyze_ get_ read_ check_ describe_ list_ trace_ render_ lookup_ find_ dump_ save_ record_ promote_ dry_run".split())
+GATE = {"png": 5.0, "zmx": 2.0, "trail": 2.0}          # minimum file age in seconds before an open
+SUBAGENT_TOOLS = ("Agent", "Task")
+PAST_S = 3600.0                                     # quiet this long = a past run
+ROOTS_FILE = os.path.join(os.path.expanduser("~"), ".optivibe", "viewer-roots.txt")     # the one file the server writes
+_LM = []
+
+
+def lens_model():
+    """The lens_model module, loaded on first use: the sibling module when this file is imported as part of the package, else by path
+    (python run_viewer.py run from a source checkout)."""
+    if not _LM:
+        if __package__:
+            from . import lens_model as mod
+        else:
+            spec = importlib.util.spec_from_file_location("lens_model", os.path.join(HERE, "lens_model.py"))
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["lens_model"] = mod
+            spec.loader.exec_module(mod)
+        _LM.append(mod)
+    return _LM[0]
+
+
+def _long(p):
+    """Windows: an absolute path of 248+ characters gets the extended-length prefix, so open and stat work without LongPathsEnabled."""
+    a = os.path.abspath(p)
+    return "\\\\?\\" + a if os.name == "nt" and len(a) >= 248 and not p.startswith("\\\\") else p
+
+
+def dstat(path, memo=None):
+    """stat of one file by listing its folder and taking DirEntry.stat(). A path-based os.stat opens a handle on the file, and on
+    Windows that can make the harness's os.replace onto that name fail (WinError 5); scandir's DirEntry.stat does not (measured 0 of 1600).
+    Raises OSError (FileNotFoundError) when the name is not there now, like os.stat. With a memo dict a folder is listed at most once
+    ({normcase(folder): {normcase(name): DirEntry}}); the caller owns its lifetime (the viewer clears it at every refresh)."""
+    d, name = os.path.split(path)
+    ents = memo.get(os.path.normcase(d)) if memo is not None else None
+    if ents is None and memo is None:
+        with os.scandir(d or ".") as it:                    # one name, no memo: stop at the exact-case entry, never build the folder's dict (a 700-save folder read once per file was quadratic)
+            for e in it:
+                if e.name == name:
+                    return e.stat()
+    if ents is None:
+        with os.scandir(d or ".") as it:
+            ents = {os.path.normcase(e.name): e for e in it}
+        if memo is not None:
+            memo[os.path.normcase(d)] = ents
+    if os.path.normcase(name) in ents:
+        return ents[os.path.normcase(name)].stat()
+    raise FileNotFoundError(2, "not in folder", path)
+
+
+def read_file(path, kind="log", start=0, length=None):
+    """The only open() on a run-folder path. Returns bytes, or None for 'not now' (any OSError, BEST_*, too young)."""
+    if os.path.basename(path).startswith("BEST_"):
+        return None
+    try:
+        age = time.time() - dstat(path).st_mtime
+        if age < GATE.get(kind, -1.0):                      # appended-only files (log kinds) have no age gate
+            sys.stderr.write("not now: %s (%.1f s old)\n" % (path, age))
+            return None
+        with open(_long(path), "rb") as f:
+            f.seek(start)
+            return f.read() if length is None else f.read(length)
+    except OSError:
+        return None
+
+
+def mtime(p):
+    try:
+        return os.path.getmtime(_long(p))
+    except OSError:
+        return None
+
+
+def ts_of(s):
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except (ValueError, AttributeError):
+        return None
+
+
+def lit(s):
+    try:
+        return ast.literal_eval(s) if s else None
+    except (ValueError, SyntaxError, MemoryError, RecursionError):
+        return None
+
+
+def clean(o):
+    if isinstance(o, float):
+        return "inf" if math.isinf(o) and o > 0 else ("-inf" if math.isinf(o) else (None if math.isnan(o) else o))
+    if isinstance(o, dict):
+        return {k: clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [clean(v) for v in o]
+    return o
+
+
+def cid(design, seq):
+    return "%s:%d" % (design, seq)
+
+
+def safe_join(base, name):
+    """base/name only when name is one plain file name, else None so the result stays inside base. No realpath: it opens a handle on the
+    file on every poll, and a handle on a saved candidate's PNG makes the harness's os.replace onto that name fail on Windows."""
+    if not isinstance(name, str) or not name or name != os.path.basename(name.replace("\\", "/")) or name in (".", ".."):
+        return None
+    return os.path.join(base, name)
+
+
+# ---------------------------------------------------------------- discovery
+def cand_dirs(root):
+    return [d for d in [os.path.join(root, "candidates", "zmx")] + sorted(glob.glob(os.path.join(root, "*", "candidates", "zmx")))
+            if os.path.isdir(d)]
+
+
+def pick_zdir(root):
+    """The candidates folder the run view opens (and the list reads): the one whose manifest is newest, else its own mtime; None when none."""
+    dirs = cand_dirs(root)
+    return max(dirs, key=lambda d: os.path.getmtime(os.path.join(d, "manifest.jsonl")) if os.path.exists(os.path.join(d, "manifest.jsonl")) else os.path.getmtime(d)) if dirs else None
+
+
+def resolve_run(start):
+    is_run = lambda d: os.path.isfile(os.path.join(d, "optivibe_interactions.jsonl")) or bool(cand_dirs(d))
+    if not start or not os.path.isdir(start):
+        return None
+    if is_run(start):
+        return start
+    best = None
+    for e in sorted(os.listdir(start)):
+        lg = os.path.join(start, e, "optivibe_interactions.jsonl")
+        if os.path.isfile(lg) and (best is None or os.path.getmtime(lg) > best[0]):
+            best = (os.path.getmtime(lg), os.path.join(start, e))
+    return best[1] if best else None
+
+
+# ---------------------------------------------------------------- tails
+class Tail:
+    """Reads [offset, size) of an appended-only file through read_file; keeps whole lines; resets when the file shrinks."""
+
+    def __init__(self, path):
+        self.path, self.off, self.reset = path, 0, False
+
+    def lines(self):
+        self.reset = False
+        try:
+            size = os.stat(_long(self.path)).st_size
+        except OSError:
+            return []
+        if size < self.off:
+            self.off, self.reset = 0, True
+        if size == self.off:
+            return []
+        data = read_file(self.path, "log", self.off, size - self.off)
+        end = -1 if data is None else data.rfind(b"\n")
+        if end < 0:
+            return []
+        self.off += end + 1
+        return [l for l in data[:end].split(b"\n") if l.strip()]
+
+    def rows(self):
+        out = []
+        for l in self.lines():
+            try:
+                out.append(json.loads(l.decode("utf-8", "replace")))
+            except ValueError:
+                pass
+        return out
+
+
+def classify_call(r):
+    e = r.get("exception")
+    if e is not None:
+        return "error", (e.get("type") if isinstance(e, dict) else str(e))[:60]
+    rr = r.get("result_repr") or ""
+    head = rr[:4000]
+    if rr.startswith("{'ok': False") or "'result': {'ok': False" in head:
+        m = re.search(r"'error_family': '([^']+)'", head)
+        return "refused", m.group(1) if m else ""
+    return "ok", ""
+
+
+# ---------------------------------------------------------------- metrics + trend
+def strehl_value(pf):
+    """The polychromatic Strehl of one per-field entry when it is a finite number, else None."""
+    try:
+        v = pf["polychromatic"]["value"]
+    except (KeyError, TypeError):
+        return None
+    return finite(v)
+
+
+def finite(v):
+    """v as a float when it is a finite number (not a bool or the harness's 'nan' string), else None."""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+
+
+class Metrics:
+    def __init__(self):
+        self.edits, self.snap, self.base, self.per_cand, self.cand_path = 0, {}, "?", {}, {}
+        self.trend = {"strehl": [], "merit": [], "breaks": [], "merit_edits": []}
+        self.calls, self.n_rows, self.first_ts, self.last_ts = [], 0, None, None
+
+    def apply(self, r, who="main"):
+        tool = r["call"].split("(")[0]
+        t = ts_of(r["ts"])
+        status, family = classify_call(r)
+        res = lit(r.get("result_repr")) if tool in ("optimize", "analyze_strehl", "get_first_order", "save_candidate") and status == "ok" else None
+        res = res if isinstance(res, dict) else {}
+        self.n_rows += 1
+        self.first_ts = self.first_ts if self.first_ts is not None else t
+        self.last_ts = t
+        txt = str(res.get("verdict", "ok")) if tool == "optimize" and res else status
+        self.calls.append({"ts": r["ts"], "seq": r["seq"], "tool": tool, "status": status, "status_txt": txt, "family": family, "who": who,
+                           "dur": r["dur_ms"] / 1000.0 if r.get("dur_ms") is not None else None, "args": (r.get("args") or "")[:100]})
+        del self.calls[:-20]
+        if status != "ok":
+            return
+        args = lit(r.get("args")) or {}
+        stamp = lambda v: {"v": v, "stamp": self.edits, "seq": r["seq"], "ts": r["ts"]}
+        if not tool.startswith(RO):
+            self.edits += 1
+            if any(w in tool for w in ("operand", "merit", "constraint")):
+                self.trend["merit_edits"].append(t)
+        if tool == "load_design":
+            self.snap = {}
+            p, b = args.get("path"), args.get("best")
+            self.base = os.path.basename(str(p).replace("\\", "/")) if p else ("BEST %s" % b if b else "?")
+            if who == "main":
+                self.trend["breaks"].append(t)
+        elif tool == "optimize" and finite(res.get("merit_after")) is not None:
+            self.snap["merit"] = stamp(res["merit_after"])
+            if who == "main":
+                self.trend["merit"].append([t, res["merit_after"], r["seq"]])
+        elif tool == "analyze_strehl" and "'fields': 'all'" in (r.get("args") or ""):
+            vals = [strehl_value(pf) for pf in res.get("per_field", [])]
+            if vals and all(v is not None for v in vals):             # one degraded field voids the whole read: no partial minimum
+                self.snap["strehl"] = stamp(vals)
+                self.trend["strehl"].append([t, min(vals), r["seq"], who == "sub", self.base])
+        elif tool == "get_first_order":
+            h = res.get("headline") or {}
+            for k, src in (("efl", "effective_focal_length"), ("wfno", "working_f_number")):
+                if finite(h.get(src)) is not None:                    # a missing or non-finite value is no measurement: the page shows a dash, never 0
+                    self.snap[k] = stamp(finite(h.get(src)))
+        elif tool == "save_candidate" and res.get("design_name") is not None:
+            self.per_cand[cid(res["design_name"], res["seq"])] = {k: {"v": v["v"], "seq": v["seq"], "ts": v["ts"], "since": 0}
+                                                                  for k, v in self.snap.items() if v["stamp"] == self.edits}
+            self.cand_path[cid(res["design_name"], res["seq"])] = str(res.get("zmx_path") or "")      # the file these numbers were measured on
+            self.base = os.path.basename(str(res.get("zmx_path", "")).replace("\\", "/")) or self.base
+
+    def now(self):
+        out = {k: {"v": v["v"], "seq": v["seq"], "ts": v["ts"], "since": self.edits - v["stamp"]} for k, v in self.snap.items()}
+        out.update(base=self.base, refused_in_20=sum(1 for c in self.calls if c["status"] != "ok"))
+        return out
+
+
+# ---------------------------------------------------------------- transcript + agents
+class Transcript:
+    def __init__(self, path):
+        self.tail, self.msgs, self.uses, self.results, self.open_ids = Tail(path), [], {}, {}, []
+
+    def poll(self):
+        for line in self.tail.lines():
+            if not (b'"assistant"' in line or b"tool_use" in line or b"tool_result" in line):
+                continue
+            try:
+                d = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            content = (d.get("message") or {}).get("content")
+            if d.get("type") not in ("assistant", "user"):          # api-request-blob and other untimestamped lines repeat old blocks
+                continue
+            if d.get("isSidechain") or d.get("parent_tool_use_id") or not isinstance(content, list):
+                continue
+            t, tur = ts_of(d.get("timestamp") or ""), d.get("toolUseResult")
+            tur = tur if isinstance(tur, dict) else {}
+            for b in content:
+                if not isinstance(b, dict):
+                    continue
+                if d.get("type") == "assistant" and b.get("type") == "text" and (b.get("text") or "").strip():
+                    self.msgs.append({"ts": d.get("timestamp"), "text": b["text"][:600]})
+                    del self.msgs[:-5]
+                elif b.get("type") == "tool_use" and b.get("id") not in self.uses:
+                    self.uses[b["id"]] = {"t": t, "ts": d.get("timestamp"), "name": b.get("name", ""), "input": b.get("input") or {}}
+                    self.open_ids.append(b["id"])
+                elif b.get("type") == "tool_result":
+                    txt = b.get("content")
+                    txt = " ".join(x.get("text", "") for x in txt if isinstance(x, dict)) if isinstance(txt, list) else (txt or "")
+                    self.results[b.get("tool_use_id")] = {"t": t, "is_error": bool(b.get("is_error")), "agentId": tur.get("agentId"),
+                                                         "status": tur.get("status"), "text": str(txt).strip()[:400]}
+                    if b.get("tool_use_id") in self.open_ids:
+                        self.open_ids.remove(b["tool_use_id"])
+
+
+class AgentFile:
+    """One subagent's own transcript: its tool calls by name (first occurrence of each id)."""
+
+    def __init__(self, path):
+        self.tail, self.seen, self.counts, self.last, self.nopt = Tail(path), set(), {}, None, 0
+
+    def poll(self):
+        for line in self.tail.lines():
+            if b"tool_use" not in line:
+                continue
+            try:
+                d = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            for b in (d.get("message") or {}).get("content") or [] if d.get("type") == "assistant" else []:
+                if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("id") not in self.seen:
+                    self.seen.add(b["id"])
+                    self.nopt += b.get("name", "").startswith("mcp__optivibe__")
+                    self.last = b.get("name", "").replace("mcp__optivibe__", "")
+                    self.counts[self.last] = self.counts.get(self.last, 0) + 1
+
+
+def agent_rows(tr, sub_dir, files, idle, now):
+    """Dispatch rows from the main transcript, subagent metas and subagent files. Returns (rows, windows)."""
+    metas = {}
+    for mp in sorted(glob.glob(os.path.join(sub_dir, "agent-*.meta.json"))):
+        raw = read_file(mp)
+        try:
+            m = json.loads(raw.decode("utf-8", "replace")) if raw else None
+        except ValueError:
+            m = None
+        if m:
+            metas[m.get("toolUseId")] = (os.path.basename(mp)[6:-10], m)
+    rows, windows, known = [], [], {}
+    for uid, u in tr.uses.items():
+        name, inp, r = u["name"], u["input"], tr.results.get(uid)
+        if name in SUBAGENT_TOOLS:
+            aid = (r or {}).get("agentId") or metas.get(uid, (None,))[0]
+            meta = metas.get(uid, (None, {}))[1]
+            known[aid] = inp.get("subagent_type", "?")
+            af = files.setdefault(aid, AgentFile(os.path.join(sub_dir, "agent-%s.jsonl" % aid))) if aid else None
+            mt = mtime(af.tail.path) if af else None
+            bg = bool(inp.get("run_in_background"))
+            if r and r["is_error"]:
+                state = "REFUSED"
+            elif not bg:
+                state = "done" if r else "running"
+            elif meta.get("finished"):
+                state = "done"
+            else:
+                state = "running" if (mt is not None and now - mt < idle) or (mt is None and r is None) else "stopped, no finish recorded"
+            end = r["t"] if r else None
+            if state != "REFUSED":
+                windows.append((u["t"], end))
+            rows.append({"ts": u["ts"], "t": u["t"], "type": inp.get("subagent_type", "?"), "desc": inp.get("description", ""), "id": aid,
+                         "state": state, "dur": (end - u["t"]) if end else None, "reuse": False,
+                         "refusal": r["text"] if state == "REFUSED" else None, "_af": af, "mt": mt})
+        elif name == "SendMessage":
+            rows.append({"ts": u["ts"], "t": u["t"], "reuse": True, "to": inp.get("to"), "desc": "(reuse) %s" % inp.get("summary", ""),
+                         "dur": None})
+    out = []
+    for row in rows:
+        af = row.pop("_af", None)
+        if row["reuse"]:
+            if row["to"] not in known:
+                continue
+            f = files.setdefault(row["to"], AgentFile(os.path.join(sub_dir, "agent-%s.jsonl" % row["to"])))
+            f.poll()
+            mt = mtime(f.tail.path)
+            row.update(type=known[row["to"]], id=row["to"], state="running" if mt and now - mt < 15 else "done", calls={}, n_calls=0, n_optivibe=0, last=None)
+        else:
+            if af:
+                af.poll()
+            c = af.counts if af else {}
+            row.update(calls=dict(c), n_calls=sum(c.values()), last=af.last if af else None,
+                       n_optivibe=af.nopt if af else 0)
+        out.append(row)
+    return out[::-1], windows
+
+
+# ---------------------------------------------------------------- the viewer state
+class Viewer:
+    def __init__(self, start, idle=180.0, transcript=None, past_s=None):
+        self.start, self.idle, self.transcript_arg, self.past_s, self.key, self._dirs = start, float(idle), transcript, past_s, None, {}
+        self.lock = threading.Lock()
+        self.root = self.zdir = self.log = self.tr = None
+        self.metrics, self.man_key, self.man_rows, self.cands, self.live = Metrics(), None, [], [], None
+        self.parsed, self.agent_files, self.payloads = {}, {}, {}
+        self.windows, self.result, self.agents = [], None, []
+
+    # -- refresh (all file work; callers hold self.lock). A file that vanishes or is locked mid-poll keeps the last good data.
+    def refresh(self):
+        self._dirs.clear()                                          # the folder-listing memo lives for one lock hold
+        try:
+            self._refresh()
+        except OSError as e:
+            sys.stderr.write("not now: refresh kept the last good data (%s)\n" % e)
+
+    def _refresh(self):
+        if self.root is None:
+            self.root = resolve_run(self.start)
+            if self.root is None:
+                return
+        self.zdir = pick_zdir(self.root) or self.zdir
+        if self.log is None:
+            self.log = Tail(os.path.join(self.root, "optivibe_interactions.jsonl"))
+        tpath = self.transcript_arg or next(iter(sorted(glob.glob(os.path.join(self.root, "cc-config", "projects", "*", "*.jsonl")),
+                                                         key=os.path.getmtime, reverse=True)), None)
+        tpath = tpath or (os.path.join(self.root, "events.jsonl") if os.path.exists(os.path.join(self.root, "events.jsonl")) else None)
+        if tpath and (self.tr is None or self.tr.tail.path != tpath):
+            self.tr = Transcript(tpath)
+        if self.tr:
+            self.tr.poll()
+        self.agents, self.windows = [], []
+        if self.tr and not self.tr.tail.path.endswith("events.jsonl"):
+            self.agents, self.windows = agent_rows(self.tr, self.tr.tail.path[:-6] + "/subagents", self.agent_files, self.idle, time.time())
+        rows = self.log.rows()
+        if self.log.reset:
+            self.metrics = Metrics()
+        for r in rows:
+            try:
+                t = ts_of(r["ts"])
+                self.metrics.apply(r, "sub" if any(a <= t and (b is None or t <= b) for a, b in self.windows) else "main")
+            except Exception as e:                                  # one malformed row must not lose the rows after it
+                self.metrics.edits += 1                             # an unknown row counts as lens-changing
+                sys.stderr.write("skipped one log row (%s: %s)\n" % (type(e).__name__, e))
+        if self.result is None and os.path.exists(os.path.join(self.root, "result.json")):
+            raw = read_file(os.path.join(self.root, "result.json"))
+            try:
+                got = json.loads(raw.decode("utf-8", "replace")) if raw else None
+            except ValueError:
+                got = None
+            self.result = got if isinstance(got, dict) else None
+        self._manifest()
+        self._groups()
+        self._live()
+
+    def _manifest(self):
+        mp = os.path.join(self.zdir, "manifest.jsonl") if self.zdir else None
+        st = os.stat(mp) if mp and os.path.exists(mp) else None
+        key = (mp, st.st_size, st.st_mtime_ns) if st else None            # the path too: another candidates folder is another manifest
+        if key != self.man_key:
+            raw = read_file(mp) if st else None
+            if raw is not None or not st:
+                self.man_key = key
+                self.man_rows = jrows(raw)
+            elif not self.man_key or self.man_key[0] != mp:       # a failed read of another folder's manifest: never keep the old folder's rows
+                self.man_key, self.man_rows = None, []
+        if not self.zdir:
+            self.cands = []
+            return
+        has = lambda m, *ks: all(m.get(k) is not None for k in ks)             # a row missing a field is skipped, never a KeyError for the whole page
+        audits = {(m["design_name"], m["seq"]): m for m in self.man_rows if m.get("event") == "candidate_audit" and has(m, "design_name", "seq")}
+        best = [cid(m["design_name"], m["seq"]) for m in self.man_rows if m.get("event") == "promote" and has(m, "design_name", "seq")]
+        cands = []
+        for m in self.man_rows:
+            if m.get("event") is not None or not m.get("ok") or "filename" not in m or not has(m, "seq", "ts"):
+                continue
+            p = safe_join(self.zdir, m["filename"])
+            design = (m.get("meta") or {}).get("workspace") or (re.sub(r"_\d{3}_.*$", "", m["filename"]) if re.search(r"_\d{3}_", m["filename"]) else "unnamed")
+            try:
+                pst = dstat(p, self._dirs) if p is not None else None
+            except OSError:
+                pst = None
+            if pst is None or not stat.S_ISREG(pst.st_mode) or pst.st_size != m.get("bytes"):
+                continue
+            a = audits.get((design, m["seq"]), {})
+            png = safe_join(self.zdir, a.get("png_filename")) if a.get("png_filename") else None
+            c = {"id": cid(design, m["seq"]), "design": design, "seq": m["seq"], "label": m.get("label", ""), "ts": m["ts"], "t": ts_of(m["ts"]),
+                 "filename": m["filename"], "sha": a.get("zmx_sha256"), "png": a["png_filename"] if png else None,
+                 "verdict": (a.get("audit") or {}).get("verdict", "?"), "nviol": ((a.get("audit") or {}).get("summary") or {}).get("n_violations", 0),
+                 "track": (a.get("form") or {}).get("total_track_mm"), "best": False}
+            cands.append(c)
+        if best:
+            for c in cands:
+                c["best"] = c["id"] == best[-1]
+        self.cands = cands
+
+    def _lens_of(self, c):
+        """Parsed lens of a saved candidate, cached by (path, mtime_ns, size); None when not readable now."""
+        p = os.path.join(self.zdir, c["filename"])
+        try:
+            st = dstat(p, self._dirs)
+        except OSError:
+            return None
+        key = (p, st.st_mtime_ns, st.st_size)                         # the path too: the same id in another candidates folder is another file
+        hit = self.parsed.get(c["id"])
+        if hit and hit[0] == key:
+            return hit[1]
+        raw = read_file(p, "zmx")
+        try:
+            lens = lens_model().parse_zmx(raw) if raw is not None else None
+        except ValueError:
+            lens = None
+        if lens is not None:
+            self.parsed[c["id"]] = (key, lens)
+        return lens
+
+    def _groups(self):
+        """Same lens by prescription, never by sha. Sets c['group'] (head id), same_as_prev, png_id, metrics."""
+        lm = lens_model() if self.cands else None
+        dirs = {os.path.normcase(os.path.normpath(d)) for d in cand_dirs(self.root)} if self.root else set()
+        heads = {}                                   # design -> [(head id, lens)]
+        prev = {}
+        for c in self.cands:
+            lens = self._lens_of(c)
+            hs = heads.setdefault(c["design"], [])
+            g = next((h for h, hl in hs if lens is not None and lm.same_lens(lens, hl)), None)
+            if g is None:
+                g = c["id"]
+                if lens is not None:
+                    hs.append((g, lens))
+            c["group"] = g
+            c["same_as_prev"] = prev.get(c["design"]) == g
+            prev[c["design"]] = g
+            c["metrics"] = self.metrics.per_cand.get(c["id"], {}) if self._measured_here(c, dirs) else {}
+        for c in self.cands:
+            mem = [o for o in self.cands if o["group"] == c["group"] and o["png"]]
+            own = [o for o in mem if o is c]
+            near = own or sorted(mem, key=lambda o: (abs(o["seq"] - c["seq"]), o["seq"]))[:1]
+            c["png_id"] = near[0]["id"] if near else None
+
+    def _measured_here(self, c, dirs):
+        """False when the save row named this id's file in ANOTHER candidates folder of the run (same design and seq, other prescription).
+        A path outside the run's only folder (a copied or moved single-folder run) cannot be compared and is trusted; with two or more
+        folders it identifies nothing, so nothing attaches."""
+        sp = self.metrics.cand_path.get(c["id"])
+        if not sp:
+            return True
+        n = os.path.normcase(os.path.normpath(sp))
+        return n == os.path.normcase(os.path.normpath(os.path.join(self.zdir, c["filename"]))) or (len(dirs) == 1 and os.path.dirname(n) not in dirs)
+
+    def _live(self):
+        pool = []
+        valid = {c["filename"] for c in self.cands}
+        if self.zdir:
+            pool += [(p, "zmx") for p in glob.glob(os.path.join(self.zdir, "*.zmx")) if os.path.basename(p) in valid]
+            for tr in {os.path.join(os.path.dirname(self.zdir), "trail"), os.path.join(self.root, "candidates", "trail")}:
+                for dp, _, fs in os.walk(tr):
+                    pool += [(os.path.join(dp, f), "trail") for f in fs if f.lower().endswith(".zmx") and not f.startswith("BEST_")]
+        stats = []
+        for p, k in pool:
+            try:
+                stats.append((dstat(p, self._dirs), p, k))
+            except OSError:
+                pass
+        if not stats:
+            return
+        st, p, kind = max(stats, key=lambda x: x[0].st_mtime)
+        mt = st.st_mtime
+        key = (p, st.st_mtime_ns, st.st_size)
+        if self.live and self.live["key"] == key:
+            return
+        raw = read_file(p, kind)
+        try:
+            lens = lens_model().parse_zmx(raw) if raw is not None else None
+        except ValueError:
+            lens = None
+        if lens is not None:
+            rel = os.path.relpath(p, os.path.join(self.root, "candidates") if os.path.isdir(os.path.join(self.root, "candidates")) else self.root)
+            cand = next((c for c in self.cands if os.path.join(self.zdir, c["filename"]) == p), None) if kind == "zmx" else None
+            self.live = {"key": key, "path": p, "mtime": mt, "rel": rel.replace("\\", "/"), "is_trail": kind == "trail", "lens": lens,
+                         "cand": cand["id"] if cand else None}
+
+    # -- derived views
+    def ranked(self):
+        rows = []
+        for h in [c for c in self.cands if c["group"] == c["id"]]:
+            mem = [c for c in self.cands if c["group"] == h["id"]]
+            sm = next((c for c in mem if c["metrics"].get("strehl")), None)
+            mm = next((c for c in mem if c["metrics"].get("merit")), None)
+            rows.append({"id": h["id"], "seq": h["seq"], "design": h["design"], "extra": len(mem) - 1, "label": h["label"], "track": h["track"],
+                         "measured": sm is not None, "measured_on": sm["seq"] if sm else None,
+                         "strehl": [min(sm["metrics"]["strehl"]["v"]), sm["metrics"]["strehl"]["seq"]] if sm else None,
+                         "merit": [mm["metrics"]["merit"]["v"], mm["metrics"]["merit"]["seq"]] if mm else None,
+                         "best": any(c["best"] for c in mem), "latest": self.cands[-1]["group"] == h["id"]})
+        meas = sorted([r for r in rows if r["measured"]], key=lambda r: (-r["strehl"][0], r["merit"][0] if r["merit"] else 1e9))
+        return meas + [r for r in rows if not r["measured"]]
+
+    def notes(self):
+        finds = [m for m in self.man_rows if m.get("event") == "finding"]
+        judg = [m for m in self.man_rows if m.get("event") == "judgment"]
+        named = {(j["design_name"], f) for j in judg for f in j.get("finding_ids") or []}
+        out = {}
+        for f in finds:
+            ans = [{"kind": j.get("disposition") or "answered", "seq": j["seq"], "reason": j.get("reason", "")[:240]}
+                   for j in judg if j["design_name"] == f["design_name"] and f["finding_id"] in (j.get("finding_ids") or [])]
+            out.setdefault(cid(f["design_name"], f["seq"]), []).append({"direction": f.get("direction"), "key": f.get("key"), "note": f.get("note", ""), "answers": ans})
+        for j in judg:
+            ids = j.get("finding_ids") or []
+            if not ids:
+                out.setdefault(cid(j["design_name"], j["seq"]), []).append({"free": True, "seq": j["seq"], "reason": j.get("reason", "")[:240]})
+            for f in (f for f in finds if f["design_name"] == j["design_name"] and f["finding_id"] in ids and f["seq"] != j["seq"]):
+                out.setdefault(cid(j["design_name"], j["seq"]), []).append({"answered": {"seq": f["seq"], "direction": f.get("direction"), "key": f.get("key")},
+                                                                            "kind": j.get("disposition") or "answered", "reason": j.get("reason", "")[:240]})
+        return out, sum(1 for f in finds if (f["design_name"], f["finding_id"]) not in named)
+
+    def state(self):
+        with self.lock:
+            self.refresh()
+            return clean(self._state())
+
+    def _past(self, now):
+        """Browse mode only: run.past (nothing newer than past_s in the log or manifest; true with neither file) and run.key."""
+        if self.past_s is None:
+            return {}
+        ts = [t for t in (mtime(os.path.join(self.root, LOG)), mtime(os.path.join(self.zdir, "manifest.jsonl")) if self.zdir else None) if t is not None]
+        return {"past": not ts or now - max(ts) > self.past_s, "key": self.key}
+
+    def _state(self):
+        m, now = self.metrics, time.time()
+        if self.root is None:
+            return {"run": None, "waiting": self.start, "server_now": now}
+        notes, unanswered = self.notes()
+        ranked = self.ranked()
+        saved = [[next(c for c in self.cands if c["seq"] == r["measured_on"] and c["group"] == r["id"])["t"], r["strehl"][0], r["id"]]
+                 for r in ranked if r["measured"]]
+        saved.sort()
+        distinct = [c for c in self.cands if not c["same_as_prev"]]
+        sub_dir = (self.tr.tail.path[:-6] + "/subagents") if self.tr and not self.tr.tail.path.endswith("events.jsonl") else None
+        sub_mt = max([mtime(p) or 0 for p in glob.glob(os.path.join(sub_dir, "agent-*.jsonl"))] or [0]) if sub_dir else 0
+        tmt = mtime(self.tr.tail.path) if self.tr else None
+        open_main = next(({"name": self.tr.uses[i]["name"].replace("mcp__optivibe__", ""), "t": self.tr.uses[i]["t"]} for i in reversed(self.tr.open_ids)
+                          if self.tr.uses[i]["name"] not in SUBAGENT_TOOLS + ("SendMessage",)), None) if self.tr else None
+        names = sorted({c["design"] for c in self.cands})
+        now_blk = dict(m.now(), last_save_ts=distinct[-1]["t"] if distinct else None, unanswered=unanswered, open_main=open_main,
+                       last_call=m.calls[-1] if m.calls else None, base_id=next((c["id"] for c in self.cands if c["filename"] == m.base), None))
+        for k in ("strehl", "merit", "efl", "wfno"):
+            now_blk.setdefault(k, None)
+        return {"server_now": now,
+                "run": {"name": os.path.basename(self.root), "root": self.root, "started": m.first_ts, "last_call_ts": m.last_ts, "transcript_mtime": tmt,
+                        "sub_mtime": sub_mt or None, "finished": self.result is not None or os.path.exists(os.path.join(self.root, "result.json")),
+                        "wall_s": (self.result or {}).get("wall_s"), "idle_s": self.idle, "design": names[-1] if names else None, "n_designs": len(names),
+                        "candidates_dir": self.zdir, "n_cand_dirs": len(cand_dirs(self.root)), "n_calls": m.n_rows, **self._past(now)},
+                "now": now_blk, "candidates": [{k: c[k] for k in PAGE_CAND} for c in self.cands], "ranked": ranked, "notes": notes,
+                "live": {k: self.live[k] for k in ("rel", "mtime", "is_trail", "cand")} if self.live else None,
+                "calls": m.calls[::-1], "messages": self.tr.msgs[::-1] if self.tr else [], "transcript": self.tr.tail.path if self.tr else None,
+                "agents": self.agents if sub_dir else None,
+                "trend": dict(m.trend, saved=saved)}
+
+    def _png_rev(self, ident):
+        """Revision token of the PNG of candidate `ident`: "<st_mtime_ns>-<st_size>" from dstat (never a path stat of a file the harness replaces), or None
+        when there is no PNG or it cannot be stat'ed now. A re-rendered PNG changes it, so the page asks for a new URL."""
+        c = next((c for c in self.cands if c["id"] == ident), None)
+        p = safe_join(self.zdir, c["png"]) if c and c["png"] else None
+        try:
+            st = dstat(p, self._dirs) if p else None
+        except OSError:
+            return None
+        return "%d-%d" % (st.st_mtime_ns, st.st_size) if st else None
+
+    def lens(self, which):
+        """Payload for /api/lens, or None when the id is not live and not a current candidate (caller sends 400)."""
+        with self.lock:
+            self.refresh()
+            if which == "live":
+                if not self.live:
+                    return {"empty": True}
+                c = next((c for c in self.cands if c["id"] == self.live["cand"]), None)
+            else:
+                c = next((c for c in self.cands if c["id"] == which), None)
+                if c is None:
+                    return None
+            if c is not None:
+                lens = self._lens_of(c)
+                earlier = [o for o in self.cands[:self.cands.index(c)] if o["design"] == c["design"]]
+                base = next((o for o in reversed(earlier) if o["group"] != c["group"]), None)
+                summary = ("same lens as #%03d" % next(o for o in earlier if o["id"] == c["group"])["seq"]) if c["same_as_prev"] else (None if base else "first saved candidate")
+                extra = {"cand": c["id"], "png_id": c["png_id"], "file": c["filename"], "mtime": None, "is_trail": False}
+                ident = (c["id"],) + self.parsed[c["id"]][0] if lens is not None else None
+            else:
+                lens, base = self.live["lens"], (self.cands[-1] if self.cands else None)
+                summary = None if base else "first saved candidate"
+                extra = {"cand": None, "is_trail": True, "file": self.live["rel"], "mtime": self.live["mtime"],
+                         "png_id": next((o["png_id"] for o in reversed(self.cands) if o["png_id"]), None)}
+                ident = self.live["key"]
+            bl = self._lens_of(base) if base is not None and not (c and c["same_as_prev"]) else None
+            if lens is None or (base is not None and bl is None and not (c and c["same_as_prev"])):
+                return {"empty": True}
+            key = (ident, base["id"] if base else None, self.parsed[base["id"]][0] if base else None)
+            if key not in self.payloads:
+                self.payloads[key] = lens_model().lens_payload(lens, bl)
+            if which == "live" and c is not None:
+                extra.update(file=self.live["rel"], mtime=self.live["mtime"])
+            extra["png_rev"] = self._png_rev(extra["png_id"])                 # beside the cached payload, never in it: the file can change under the same lens
+            return clean(dict(self.payloads[key], id=which if which == "live" else c["id"], diff_base=base["id"] if base else None,
+                              diff_summary=summary, **extra))
+
+    def png(self, ident):
+        """(status, bytes|None): 404 unknown id or no PNG (by lookup), 503 not now."""
+        with self.lock:
+            self.refresh()
+            c = next((c for c in self.cands if c["id"] == ident), None)
+            if c is None or not c["png"]:
+                return 404, None
+            data = read_file(os.path.join(self.zdir, c["png"]), "png")
+            return (200, data) if data is not None else (503, None)
+
+
+# ---------------------------------------------------------------- browse mode: the run list
+PAGE_CAND = ("id", "design", "seq", "label", "t", "verdict", "nviol", "best", "same_as_prev", "metrics", "group")      # the candidate fields run_viewer.html reads, plus group; Viewer.cands keeps the rest
+LOG, TS = "optivibe_interactions.jsonl", re.compile(rb'"ts"\s*:\s*"([^"]+)"')
+
+
+def jrows(raw):
+    out = []
+    for l in (raw or b"").split(b"\n"):
+        try:
+            r = json.loads(l.decode("utf-8", "replace"))
+        except ValueError:
+            continue
+        if isinstance(r, dict):                                     # a line that is JSON but not an object is dropped
+            out.append(r)
+    return out
+
+
+def scan_runs(root, maxdepth=4):
+    """[(run_dir, log DirEntry|None, result.json DirEntry|None)]. A run holds the log or candidates/zmx directly; the scan does not enter a run,
+    skips dot folders and links, and stops maxdepth folders below the root."""
+    out = []
+
+    def walk(d, depth):
+        try:
+            with os.scandir(d) as it:
+                ents = sorted(it, key=lambda e: e.name)
+        except OSError:
+            return
+        by = {e.name: e for e in ents}
+        if LOG in by or os.path.isdir(os.path.join(d, "candidates", "zmx")):
+            return out.append((d, by.get(LOG), by.get("result.json")))
+        for e in ents:
+            if depth < maxdepth and not e.name.startswith(".") and e.is_dir(follow_symlinks=False) and not getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0) & 1024:
+                walk(e.path, depth + 1)
+    walk(root, 0)
+    return out
+
+
+def log_born(run_dir):
+    """Creation time (st_ctime_ns on Windows, the inode elsewhere) of the run's log, or None when there is no log: tells the run in a folder from another one moved
+    into the same name. Through dstat, never a path-based stat."""
+    try:
+        st = dstat(os.path.join(run_dir, LOG))
+        return st.st_ctime_ns if os.name == "nt" else (st.st_dev, st.st_ino)       # elsewhere ctime moves with every append: the inode names the file
+    except OSError:
+        return None
+
+
+def run_facts(run_dir, log_st, result_st, man):
+    """(facts, complete) from the files only, no clock. complete is False when an existing source could not be read (it is then not cached)."""
+    f, raws = {"t0": None, "last_ts": None, "saves": 0, "best": False, "result": None}, []
+    if log_st:
+        lp = os.path.join(run_dir, LOG)
+        raws += [read_file(lp, "log", 0, 256), read_file(lp, "log", max(0, log_st.st_size - 65536))]
+        h, t = TS.search(raws[0] or b""), TS.findall(raws[1] or b"")
+        f["t0"], f["last_ts"] = ts_of(h.group(1).decode()) if h else None, ts_of(t[-1].decode()) if t else None
+    if result_st:
+        raws.append(read_file(os.path.join(run_dir, "result.json")))
+        try:
+            r = json.loads((raws[-1] or b"").decode("utf-8", "replace"))
+        except ValueError:
+            r = None
+        f["result"] = {k: r[k] for k in ("wall_s", "main_model", "arm", "timed_out", "stall_killed", "rc") if k in r} if isinstance(r, dict) else None
+    if man:
+        raws.append(read_file(man))
+        rows = jrows(raws[-1])
+        saves = [m for m in rows if m.get("event") is None and m.get("ok") and "filename" in m]
+        f["saves"], f["best"] = len(saves), any(m.get("event") == "promote" for m in rows)
+        if not log_st and saves:
+            f["t0"] = ts_of(saves[0].get("ts"))
+    return f, None not in raws
+
+
+def run_row(key, facts, last, now):
+    """One /api/runs row. State and the wall estimate come from the clock, never from a stored row."""
+    r = facts["result"]
+    state = ("active" if last is not None and now - last < PAST_S else "ended") if r is None else \
+            "timeout" if r.get("timed_out") else "killed" if r.get("stall_killed") else "failed" if r.get("rc") not in (None, 0) else "done"
+    est = r is None and state == "ended" and None not in (facts["t0"], facts["last_ts"])
+    model = (r or {}).get("main_model")
+    return dict(key=key, group=facts["group"], name=facts["name"], t0=facts["t0"], last=last, saves=facts["saves"], best=facts["best"], wall_est=bool(est),
+                wall_s=(facts["last_ts"] - facts["t0"]) if est else (r or {}).get("wall_s"), arm=(r or {}).get("arm"), state=state,
+                model=model[7:] if isinstance(model, str) and model.startswith("claude-") else model)
+
+
+class Browser:
+    """The run list and one Viewer per opened run (the newest 3 kept). Every rows() call scans again; a run is read again only when its stats change.
+    roots_file: the file the roots are saved to (None: this session only)."""
+
+    def __init__(self, roots, idle=180.0, roots_file=None):
+        self.roots, self.idle, self.roots_file = [os.path.abspath(r) for r in roots], idle, roots_file
+        self.keys, self.facts, self.viewers = {}, {}, collections.OrderedDict()
+        self.logs = {}                                                       # run key -> log_born() when its cached Viewer was made
+        self.lock = threading.Lock()
+
+    def rows(self, now=None):
+        with self.lock:
+            return self._rows(time.time() if now is None else now)
+
+    def _rows(self, now):
+        keys, facts, out, missing = {}, {}, [], []
+        for root in self.roots:
+            if not os.path.isdir(root):
+                missing.append(root)
+                continue
+            for d, lg, rs in scan_runs(root):
+                key = os.path.normcase(d).replace("\\", "/")
+                if key in keys:                                              # a run reached from two roots is listed once, under the first
+                    continue
+                rel = os.path.relpath(d, root).replace("\\", "/")
+                parts, z = rel.split("/"), pick_zdir(d)
+                mp = z and os.path.join(z, "manifest.jsonl")
+                mp = mp if mp and os.path.exists(mp) else None
+                keys[key], ls, rss, ms = d, (lg.stat() if lg else None), (rs.stat() if rs else None), (os.stat(mp) if mp else None)
+                rev = (ls and ls.st_size, ls and ls.st_mtime_ns, rss and rss.st_mtime_ns, mp, ms and ms.st_size, ms and ms.st_mtime_ns)
+                if self.facts.get(key, (0,))[0] == rev:
+                    facts[key] = self.facts[key]
+                else:
+                    f, ok = run_facts(d, ls, rss, mp)
+                    facts[key] = (rev, f) if ok else (None, f)           # stored only when every source that exists was read
+                base = os.path.basename(os.path.normpath(root)) or root     # group and name follow the current root: never cached
+                gn = (base, parts[-1] if rel != "." else base) if len(parts) == 1 else (parts[0], "/".join(parts[1:]))
+                out.append(run_row(key, dict(facts[key][1], group=gn[0], name=gn[1]), max([x.st_mtime for x in (ls, ms) if x], default=None), now))
+        self.keys, self.facts = keys, {k: v for k, v in facts.items() if v[0] is not None}
+        return {"server_now": now, "roots": self.roots, "missing": missing, "runs": out, "saved": self.roots_file is not None}
+
+    def change(self, req):
+        """The roots request: (status, answer). Validate, write the file, set the roots and scan, all in one hold of the lock."""
+        with self.lock:
+            roots, norm = list(self.roots), lambda p: os.path.normcase(os.path.abspath(p))
+            if "add" in req:
+                p = req["add"]
+                if not (os.path.isabs(p) and os.path.isdir(p)):
+                    return 400, {"error": "not a folder: %s" % p}
+                if norm(p) not in map(norm, roots):
+                    roots.append(os.path.abspath(p))
+            else:
+                roots = [r for r in roots if norm(r) != norm(req["remove"])]
+            if roots != self.roots:
+                if self.roots_file is not None:
+                    try:
+                        os.makedirs(os.path.dirname(self.roots_file), exist_ok=True)
+                        with open(self.roots_file, "w", encoding="utf-8", newline="\n") as f:
+                            f.write("".join(r + "\n" for r in roots))
+                    except OSError as e:
+                        return 500, {"error": "cannot save roots: %s" % e}
+                self.roots = roots
+            return 200, self._rows(time.time())
+
+    def viewer(self, key):
+        """The Viewer of a listed run, or None (unknown key, or its folder is gone). A key is only looked up, never made into a path."""
+        with self.lock:
+            if not self.keys:
+                self._rows(time.time())
+            key = os.path.normcase(key).replace("\\", "/")                    # fold like the scan
+            d = self.keys.get(key)
+            if d is not None and not os.path.isdir(d):
+                self.keys.pop(key), self.facts.pop(key, None), self.viewers.pop(key, None), self.logs.pop(key, None)
+                d = None
+            if d is None:
+                return None
+            v, born = self.viewers.pop(key, None), self.logs.get(key)
+            if v is not None and born != log_born(d):                       # another run now sits in this folder: never answer for the old one
+                v = None
+            if v is None:
+                v = Viewer(d, self.idle, None, PAST_S)
+                self.logs[key] = log_born(d)
+            v.key, self.viewers[key] = key, v
+            while len(self.viewers) > 3:
+                self.logs.pop(self.viewers.popitem(last=False)[0], None)
+            return v
+
+
+# ---------------------------------------------------------------- HTTP
+class Handler(BaseHTTPRequestHandler):
+    server_version = "run_viewer"
+
+    def log_message(self, fmt, *a):
+        pass
+
+    def _send(self, code, body=b"", ctype="application/json"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, code, obj):
+        self._send(code, json.dumps(obj, allow_nan=False).encode("utf-8"))
+
+    def _state_json(self, obj):
+        """/api/state with an ETag: a hash of the state WITHOUT server_now (the one field that changes on every poll). If-None-Match equal -> 304, no body."""
+        etag = '"%s"' % hashlib.sha256(json.dumps({k: x for k, x in obj.items() if k != "server_now"}, allow_nan=False).encode("utf-8")).hexdigest()[:20]
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-store")
+            return self.end_headers()
+        body = json.dumps(obj, allow_nan=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _host_ok(self):
+        """Host must be 127.0.0.1:<port> or localhost:<port>: a foreign page that resolves its name to this machine is refused, nothing read."""
+        ok = (self.headers.get("Host") or "").lower() in ("127.0.0.1:%d" % self.server.server_address[1], "localhost:%d" % self.server.server_address[1])
+        if not ok:
+            self._json(403, {"error": "bad host"})
+        return ok
+
+    def _is_view(self, path):
+        """A view (for --quit-unviewed): the page itself, or a fetch from this page; a request from another site never counts."""
+        site = self.headers.get("Sec-Fetch-Site")
+        if site is not None:
+            return site in ("same-origin", "none")
+        ref = self.headers.get("Referer")
+        if ref:
+            return (urlparse(ref).hostname or "") in ("127.0.0.1", "localhost")
+        return path == "/"
+
+    def do_POST(self):
+        if not self._host_ok():
+            return
+        br = self.server.browser
+        if urlparse(self.path).path != "/api/roots" or br is None:
+            return self._json(404, {"error": "not found"})
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+            return self._json(415, {"error": "content type must be application/json"})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            req = json.loads(self.rfile.read(n) if 0 < n <= 65536 else b"")
+        except (ValueError, RecursionError):
+            req = None
+        if not isinstance(req, dict) or sorted(req) not in (["add"], ["remove"]) or not all(isinstance(v, str) for v in req.values()):
+            return self._json(400, {"error": "bad request"})
+        code, ans = br.change(req)
+        self._json(code, clean(ans))
+
+    def do_GET(self):
+        if not self._host_ok():
+            return
+        u = urlparse(self.path)
+        if self._is_view(u.path):
+            self.server.last_request = time.time()                  # --quit-unviewed: only a VIEW counts as "someone is looking": the page itself, or a
+            # browser's fetch (every modern browser sends Sec-Fetch-Site or Referer; http.client and urllib send neither, so a plain HTTP probe is no view)
+        q = parse_qs(u.query)
+        br, v = self.server.browser, self.server.viewer
+        if br is not None and u.path in ("/api/state", "/api/lens", "/png") and not (u.path == "/api/state" and "run" not in q):
+            v = br.viewer((q.get("run") or [""])[0])
+            if v is None:
+                return self._json(404, {"error": "unknown run"})
+        if u.path == "/api/runs" and br is not None:
+            return self._json(200, clean(br.rows()))
+        if u.path == "/":
+            with open(os.path.join(HERE, "run_viewer.html"), "rb") as f:
+                return self._send(200, f.read(), "text/html; charset=utf-8")
+        if u.path == "/api/state":
+            return self._state_json(v.state() if v else {"run": None, "browse": True, "server_now": time.time()})
+        if u.path == "/api/lens":
+            r = v.lens((q.get("id") or [""])[0])
+            return self._json(400, {"error": "unknown id"}) if r is None else self._json(200, r)
+        if u.path == "/png":
+            code, data = v.png((q.get("id") or [""])[0])
+            return self._send(code, data, "image/png") if data else self._json(code, {"error": "no png"})
+        self._json(404, {"error": "not found"})
+
+
+def make_server(start, port=8765, idle=180.0, transcript=None, browse=None, roots_file=None):
+    srv = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    srv.browser = Browser(browse, idle, roots_file) if browse is not None else None
+    srv.viewer = None if browse is not None else Viewer(start, idle, transcript)
+    return srv
+
+
+def default_roots():
+    """The roots a first --browse lists when no roots file exists: OPTIVIBE_WORKSPACE_ROOT, else the current directory (read at start-up)."""
+    return [os.environ.get("OPTIVIBE_WORKSPACE_ROOT") or os.getcwd()]
+
+
+def start_roots(args):
+    """(roots, roots_file) for --browse: roots given -> this session only; else the saved file; else default_roots(), saved from the first change."""
+    if args:
+        return args, None
+    try:
+        with open(ROOTS_FILE, encoding="utf-8-sig") as f:
+            return [l.strip() for l in f.read().splitlines() if l.strip()], ROOTS_FILE
+    except FileNotFoundError:
+        return default_roots(), ROOTS_FILE
+    except (OSError, ValueError) as e:
+        sys.exit("cannot read %s (%s)" % (ROOTS_FILE, e))
+
+
+def main(argv=None):
+    sys.dont_write_bytecode = True                                  # the running server writes no bytecode
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("folder", nargs="?")
+    ap.add_argument("--port", type=int, default=None, help="default 8765, or 8780 with --browse")
+    ap.add_argument("--browse", nargs="*", metavar="ROOT", help="past-run inspection: list the runs under each ROOT, or under the saved roots when none is given (no folder, --transcript or --quit-unviewed)")
+    ap.add_argument("--idle", type=float, default=180.0)
+    ap.add_argument("--transcript")
+    ap.add_argument("--quit-unviewed", type=float, default=None, metavar="MIN",
+                    help="exit cleanly when no page view has arrived for MIN minutes: GET /, or a request with a Sec-Fetch-Site or Referer header (default: never)")
+    a = ap.parse_args(argv)
+    if a.browse is not None and (a.folder or a.transcript or a.quit_unviewed is not None):
+        ap.error("--browse takes the roots only: no folder, --transcript or --quit-unviewed")
+    a.port = a.port if a.port is not None else (8780 if a.browse is not None else 8765)
+    start = a.folder or os.environ.get("OPTIVIBE_WORKSPACE_ROOT") or os.getcwd()
+    roots, roots_file = start_roots(a.browse) if a.browse is not None else (None, None)
+    try:
+        srv = make_server(start, a.port, a.idle, a.transcript, roots, roots_file)
+    except OSError as e:
+        sys.exit("cannot bind 127.0.0.1:%d (%s); pick another with --port" % (a.port, e))
+    if srv.browser:
+        print("run viewer (browse): http://127.0.0.1:%d/  roots: %s" % (srv.server_address[1], "; ".join(srv.browser.roots)), flush=True)
+    else:
+        srv.viewer.refresh()
+        print("run viewer: http://127.0.0.1:%d/  run folder: %s" % (srv.server_address[1], srv.viewer.root or "(waiting under %s)" % start), flush=True)
+    srv.last_request = time.time()
+    if a.quit_unviewed is not None:
+        limit = a.quit_unviewed * 60.0
+
+        def watch():
+            while time.time() - srv.last_request < limit:
+                time.sleep(min(1.0, limit / 4))
+            srv.shutdown()                                          # from this thread, never the serve_forever one
+        threading.Thread(target=watch, daemon=True).start()
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

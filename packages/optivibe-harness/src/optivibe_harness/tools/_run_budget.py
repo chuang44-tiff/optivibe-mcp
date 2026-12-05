@@ -34,6 +34,11 @@ STOP_GAIN_BELOW_THRESHOLD = "gain_below_threshold"
 STOP_PASS_LIMIT = "pass_limit"
 STOP_TIME_BUDGET = "time_budget"
 
+#: Why a cancelled run's stop could not be confirmed: the ``stop_unconfirmed_reason``
+#: of an ``optimize_run_failed`` envelope. Not a ``stop_reason``.
+STOP_STILL_RUNNING = "still_running"
+STOP_CANCEL_THREW = "cancel_threw"
+
 
 def run_status_name(value):
     """The member NAME of a ``RunStatus`` value (``Completed`` / ``TimedOut`` / ...).
@@ -88,9 +93,16 @@ def hammer_stop_warning(bound_reached, run_time_m):
 
 
 def run_pass(opt, remaining_s):
+    """``run_pass_detailed`` without the stop code: returns ``(state, detail)`` (existing callers pin the 2-tuple)."""
+    state, detail, _stop = run_pass_detailed(opt, remaining_s)
+    return state, detail
+
+
+def run_pass_detailed(opt, remaining_s):
     """Run ONE local-optimizer pass for at most ``remaining_s`` seconds.
 
-    Returns ``(state, detail)``:
+    Returns ``(state, detail, stop_code)``; ``stop_code`` is ``STOP_STILL_RUNNING`` / ``STOP_CANCEL_THREW`` when
+    the stop could not be confirmed, else None. ``state`` / ``detail`` are:
 
     - ``("completed", "")`` the pass finished by itself;
     - ``("budget_reached", <engine status text at the stop>)`` it ran out of time and
@@ -106,12 +118,12 @@ def run_pass(opt, remaining_s):
     ``finally`` closes the optimizer, as it did for the untimed run).
     """
     if remaining_s <= 0:
-        return "no_time_left", ""
+        return "no_time_left", "", None
     name = run_status_name(opt.RunAndWaitWithTimeout(float(remaining_s)))
     if name == "Completed":
-        return "completed", ""
+        return "completed", "", None
     if name != "TimedOut":
-        return "failed", f"the optimizer run reported {name or 'no status'}"
+        return "failed", f"the optimizer run reported {name or 'no status'}", None
     status = safe_call(lambda: str(opt.Status), "")
     try:
         opt.Cancel()
@@ -121,13 +133,13 @@ def run_pass(opt, remaining_s):
         return "failed", (
             "the run passed its time budget and the stop could not be confirmed: "
             f"{safe_exc(exc)}"
-        )
+        ), STOP_CANCEL_THREW
     if still_running:
         return "failed", (
             "the run passed its time budget and did not stop within "
             f"{CANCEL_WAIT_S:g} s of Cancel"
-        )
-    return "budget_reached", status
+        ), STOP_STILL_RUNNING
+    return "budget_reached", status, None
 
 
 class Budget:
@@ -148,12 +160,15 @@ class Budget:
         self.stop_status = ""
         self.stable_pass = False
         self.last_pass_gain_pct = None
+        #:: the stop code of the LAST pass when its stop could not be confirmed, else None.
+        self.stop_unconfirmed = None
 
     def run_pass(self, opt):
         """Run one pass with what is left; returns ``(state, detail)`` as ``run_pass``."""
         started = clock()
+        self.stop_unconfirmed = None
         try:
-            state, detail = run_pass(opt, self.seconds - self.spent)
+            state, detail, self.stop_unconfirmed = run_pass_detailed(opt, self.seconds - self.spent)
         finally:
             self.spent += clock() - started
         if state in ("budget_reached", "no_time_left"):
@@ -217,7 +232,9 @@ __all__ = [
     "CANCEL_WAIT_S",
     "DEFAULT_TIME_BUDGET_S",
     "STOP_GAIN_BELOW_THRESHOLD",
+    "STOP_CANCEL_THREW",
     "STOP_PASS_LIMIT",
+    "STOP_STILL_RUNNING",
     "STOP_TIME_BUDGET",
     "TIME_BUDGET_S_CAP",
     "clock",
@@ -226,6 +243,7 @@ __all__ = [
     "hammer_stop_warning",
     "run_hammer_bounded",
     "run_pass",
+    "run_pass_detailed",
     "run_status_name",
     "stop_warning",
 ]

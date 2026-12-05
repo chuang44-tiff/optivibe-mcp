@@ -421,7 +421,9 @@ ASPHERIC_PROFILE = MetricAdapter(
 
 # ---- clearance (check_clearance) -> status / n_violations / min_gap --------
 def _clr_params(basis, opts):
-    return {}
+    # The SERVED check_clearance now compacts its gap rows by
+    # default; this adapter reads dict rows (_clr_min_gap), so it asks for the full result.
+    return {"detail": "full"}
 
 
 def _clr_min_gap(result):

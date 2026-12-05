@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>run viewer</title>
+<link rel="icon" href="data:,">
+<style>
+:root{--bg:#f3f5f7;--panel:#fbfcfd;--ink:#1b2430;--dim:#677284;--rule:#cfd5dc;--glass:#dbe7f1;--glass-line:#36597c;--band:#edf2f7;--accent:#2f6aa6;
+--amb1:#fbeec6;--amb2:#f0c454;--amb-ink:#7d5200;--red:#b3261e;--green:#16864a;--f1:#1f6fb2;--f2:#2a9a6a;--f3:#b5651d;--f4:#a23b72;
+--mono:"Cascadia Mono","JetBrains Mono",Consolas,ui-monospace,monospace;--sans:system-ui,"Segoe UI",sans-serif}
+:root[data-theme=dark]{--bg:#12161c;--panel:#171c23;--ink:#d8dee6;--dim:#8b95a4;--rule:#2c343e;--glass:#1d3246;--glass-line:#86afd6;--band:#1a222c;--accent:#7fb0e6;
+--amb1:#3b3117;--amb2:#6e5413;--amb-ink:#f2c35e;--red:#ff6f62;--green:#3dd17a;--f1:#6fb3f0;--f2:#5fd4a0;--f3:#f0a35e;--f4:#e27cb4}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{background:var(--bg);color:var(--ink)}
+body{margin:0;font:12px/18px var(--sans)}
+body.offline main{opacity:.45}
+.num,.mono{font-family:var(--mono);font-variant-numeric:tabular-nums}
+.dim,.stale{color:var(--dim)} .red{color:var(--red)}
+header#status{position:sticky;top:0;z-index:5;background:var(--panel);border-bottom:1px solid var(--rule);padding:4px 10px;border-left:3px solid transparent}
+header#status.idle{border-left-color:var(--amb2)} header#status.off{border-left-color:var(--red)}
+#status .ln{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#status .l1{display:flex;gap:14px;align-items:baseline}
+.pill{font-family:var(--mono);font-weight:600;white-space:nowrap}
+.pill .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:5px}
+.pill .dot.new{opacity:.35}
+.pill.idle{color:var(--amb-ink)} .pill.idle .dot{background:var(--amb2)} .pill.grey .dot{background:var(--dim)} .pill.off{color:var(--red)} .pill.off .dot{background:var(--red)}
+#runname{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.who{font-weight:600}
+.sep{color:var(--rule);margin:0 6px}
+.tag{color:var(--dim);font-size:11px;margin-left:4px;font-family:var(--mono)}
+.agent{font-style:italic}
+main{display:flex;flex-direction:column}
+.col{display:contents}
+#strip{order:2}#trendbox{order:1}#sketchbox{order:3}#spec{order:4}#tablebox{order:5}#agents{order:6}#notes{order:7}#calls{order:8}#msgs{order:9}#keys{order:10}
+@media (min-width:900px){
+main{display:grid;grid-template-columns:minmax(0,62fr) minmax(360px,38fr);grid-template-areas:"strip strip" "left right";align-items:start}
+#strip{grid-area:strip}.col{display:flex;flex-direction:column;min-width:0}
+#left{grid-area:left}#right{grid-area:right;border-left:1px solid var(--rule)}#keys{grid-column:1/-1}}
+section{border-bottom:1px solid var(--rule);padding:6px 10px;min-width:0}
+h2{font:600 12px/18px var(--sans);margin:0 0 2px;display:flex;justify-content:space-between;gap:8px}
+h2 .r{font-weight:400}
+#trendbox{padding:4px 10px 2px}#trend svg{display:block;width:100%}
+.tk{cursor:pointer}
+#strip{display:flex;align-items:center;gap:8px;background:var(--panel)}
+#chips{flex:1;display:flex;gap:2px;overflow-x:auto;scrollbar-width:thin;padding:1px 0}
+.chip,.btn{font:12px/20px var(--mono);font-variant-numeric:tabular-nums;border:1px solid var(--rule);background:transparent;color:var(--ink);padding:0 6px;cursor:pointer;white-space:nowrap;border-radius:2px}
+.chip:hover,.btn:hover{border-color:var(--dim)}
+.chip:focus-visible,.btn:focus-visible,a:focus-visible,#box:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.chip.sel{border-color:var(--ink);background:var(--ink);color:var(--panel)}
+.chip .rep{color:var(--dim)}.chip.sel .rep{color:inherit}.chip .best{font-weight:700;margin-left:4px}.chip .viol{color:var(--red)}
+.chip.live .dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:4px}
+.divd{color:var(--dim);font:11px/20px var(--mono);white-space:nowrap;border-left:1px solid var(--rule);padding-left:4px}
+#mode{font:600 12px/20px var(--mono);white-space:nowrap}#mode.pinned{color:var(--amb-ink)}
+.btn.on{background:var(--ink);color:var(--panel)}
+#rankwrap{flex:1;min-width:0}
+#rank{border-collapse:collapse;font-family:var(--mono);font-variant-numeric:tabular-nums}
+#rank th{font:600 12px/18px var(--sans);color:var(--dim);text-align:left;padding:0 8px 0 0;border-bottom:1px solid var(--rule)}
+#rank td{padding:0 8px 0 0;white-space:nowrap}#rank td.lab{max-width:28ch;overflow:hidden;text-overflow:ellipsis}
+#rank tbody tr{cursor:pointer}#rank tbody tr:hover td{background:var(--band)}#rank tr.cur td{background:var(--amb1)}#rank tr.unm td{color:var(--dim)}
+.mark{font-weight:700}
+.cap{display:flex;justify-content:space-between;gap:10px;align-items:baseline}
+.cap .what{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.cap .work{color:var(--amb-ink);font-weight:600}
+#pnglink{white-space:nowrap}
+a,.linkbtn{color:var(--accent);cursor:pointer;background:none;border:0;font:inherit;padding:0;text-decoration:underline}
+#box{margin:6px 0 2px;position:relative;touch-action:none;cursor:grab;border:1px solid transparent;min-height:40px}
+#box.drag{cursor:grabbing}#box svg{display:block;width:100%}
+#zoomhint{position:absolute;right:4px;top:2px;font:11px var(--mono);color:var(--dim);pointer-events:none}
+#zbtn{position:absolute;right:4px;bottom:4px;display:flex;gap:2px}
+#zbtn .btn{padding:0 5px}
+#tip{position:absolute;pointer-events:none;background:var(--panel);border:1px solid var(--rule);padding:0 4px;font:11px/16px var(--mono);white-space:nowrap;z-index:3}
+#sketchnote{display:flex;justify-content:space-between;gap:10px;color:var(--dim)}
+#legend span{margin-left:8px;font-family:var(--mono)}
+#spec table{border-collapse:collapse;width:100%}#spec td{padding:0 8px 0 0;vertical-align:baseline;white-space:nowrap}
+#spec td.k{color:var(--dim);font-family:var(--sans);width:1%}
+.box{outline:1px solid var(--ink);outline-offset:1px;padding:0 1px}
+.foot{color:var(--dim);font-size:11px;margin-top:4px}
+#tablebox{padding:0}#tablebox .sum{padding:6px 10px 4px}
+#lens{border-collapse:collapse;width:100%;font-family:var(--mono);font-variant-numeric:tabular-nums}
+#lens th{position:sticky;top:var(--sh,104px);background:var(--panel);font:600 12px/18px var(--sans);color:var(--dim);text-align:right;padding:0 6px;border-bottom:1px solid var(--rule);z-index:2}
+#lens th.l,#lens td.l{text-align:left}
+#lens td{padding:0 6px;text-align:right;line-height:18px;white-space:nowrap}
+#lens td.f{padding:0 4px 0 0;text-align:left;color:var(--accent);width:1ch}
+#lens td.f.u,#lens td.u10{text-decoration:underline}
+#lens tr{cursor:pointer}#lens tr.g td{background:var(--band)}#lens tr.stop td:first-child{box-shadow:inset 2px 0 0 var(--ink)}
+#lens td.d1{background:var(--amb1)!important}#lens td.d2{background:var(--amb2)!important}
+#lens tr.hov td{outline:1px solid var(--accent);outline-offset:-1px}
+#lens tr.pick td{background:var(--accent)!important;color:var(--panel)!important}
+#lens td.cm{max-width:14ch;overflow:hidden;text-overflow:ellipsis;font-family:var(--sans);color:var(--dim)}
+#lens td.tag2{color:var(--dim);text-align:left;padding-left:0}
+.note{margin:2px 0 4px;cursor:default}.note:hover{background:var(--band)}
+.note .ans{padding-left:14px;color:var(--dim)}.note .ans.red{color:var(--red)}
+.call{display:grid;grid-template-columns:8ch 5ch 4ch 15ch minmax(0,1fr) 6ch;gap:0 8px;font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.call .a{grid-column:2/-1;color:var(--dim);overflow:hidden;text-overflow:ellipsis;font-size:11px;line-height:15px;margin-bottom:2px}
+.call>span{overflow:hidden;text-overflow:ellipsis}.call .du{text-align:right}
+.ag{display:grid;grid-template-columns:8ch 19ch minmax(0,1fr) 5ch 12ch;gap:0 8px;font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ag>span{overflow:hidden;text-overflow:ellipsis}
+.ag .c{grid-column:2/-1;color:var(--dim);font-size:11px;line-height:15px;margin-bottom:3px;white-space:normal}
+.ag .du{text-align:right}.ag.run .st{color:var(--green);font-weight:600}
+.msg{margin:2px 0 6px}.msg .t{font-family:var(--mono);color:var(--dim);margin-right:6px}
+#keys{color:var(--dim);border-bottom:0}
+kbd{font:11px var(--mono);border:1px solid var(--rule);padding:0 3px;border-radius:2px}
+#list{padding:6px 10px}#q,#rootp{font:12px/18px var(--mono);width:22ch;background:var(--bg);color:var(--ink);border:1px solid var(--rule);padding:0 4px}
+.rr{display:grid;grid-template-columns:11ch minmax(0,1fr) 5ch 7ch 9ch 13ch;gap:0 8px;font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap;padding:0 4px}
+a.rr{color:var(--ink);text-decoration:none}.rr>span{overflow:hidden;text-overflow:ellipsis}.rr.hd{color:var(--dim);border-bottom:1px solid var(--rule);font-weight:600}.rr.hd>span{cursor:pointer}
+a.rr:hover,.rr.cur{background:var(--band)}.rr.cur{outline:1px solid var(--accent);outline-offset:-1px}.gh{color:var(--dim);font-weight:600;margin-top:4px}
+#rootp{width:40ch;max-width:100%}.rl{display:flex;gap:8px;align-items:baseline}#tabs{margin:4px 0}.rl .btn{padding:0 5px}
+.s-active{color:var(--green)}.s-ended{color:var(--dim)}.s-timeout,.s-killed{color:var(--amb-ink)}.s-failed{color:var(--red)}
+</style>
+</head>
+<body>
+<svg id="nsprobe" width="0" height="0" hidden></svg>
+<header id="status">
+  <div class="ln l1"><span class="pill" id="pill"><span class="dot"></span><span id="pilltxt">WAITING</span></span><a id="back" hidden>&lt; runs</a><span id="runname" class="mono"></span><span class="num" id="elapsed"></span><span class="num dim" id="ages"></span><button class="btn" id="theme" title="switch theme"></button></div>
+  <div class="ln mono" id="nowl"></div>
+  <div class="ln" id="l2"></div>
+  <div class="ln" id="l3"></div>
+  <div class="ln agent" id="l4"></div>
+</header>
+<section id="list" hidden>
+  <h2><span id="lt"></span><input id="q" placeholder="filter..." autocomplete="off" aria-label="filter runs"></h2>
+  <div id="roots"><input id="rootp" placeholder="folder to load" autocomplete="off" aria-label="folder to load"> <button class="btn" id="rootgo">Load</button> <span id="rootnote" class="dim"></span><div id="rooterr" class="red"></div><div id="rootl"></div></div>
+  <div id="tabs"><button class="btn" id="tlive"></button> <button class="btn" id="tpast"></button></div><div id="lrows" role="listbox"></div>
+  <div class="foot"><kbd>Up</kbd> <kbd>Down</kbd> move &nbsp; <kbd>Enter</kbd> open &nbsp; <kbd>/</kbd> filter &nbsp; <kbd>Esc</kbd> clear &nbsp; click a header to sort</div>
+</section>
+<main id="main">
+  <section id="strip"><div id="chips" role="listbox" aria-label="saved candidates"></div><div id="rankwrap" hidden></div><span id="mode"></span><button class="btn" id="rankbtn" title="r">rank</button></section>
+  <div class="col" id="left">
+    <section id="trendbox"><div id="trend"></div></section>
+    <section id="sketchbox">
+      <div class="cap"><span class="what" id="caption"></span><span id="pnglink"></span></div>
+      <div id="box" tabindex="0" aria-label="layout; Ctrl+wheel or + - to zoom, drag to pan, 0 or double-click to reset"><span id="zoomhint"></span><span id="zbtn"><button class="btn" id="zin" title="zoom in">+</button><button class="btn" id="zout" title="zoom out">-</button></span><div id="tip" hidden></div></div>
+      <div id="sketchnote"><span id="raycap"></span><span id="legend"></span></div>
+    </section>
+    <section id="tablebox"><div class="sum" id="dsum"></div><table id="lens"><thead></thead><tbody></tbody></table></section>
+  </div>
+  <div class="col" id="right">
+    <section id="spec"></section>
+    <section id="agents"></section>
+    <section id="notes"></section>
+    <section id="calls"></section>
+    <section id="msgs"></section>
+  </div>
+  <section id="keys"><kbd>&larr;</kbd> <kbd>&rarr;</kbd> candidate &nbsp; <kbd>Home</kbd> first &nbsp; <kbd>End</kbd> follow &nbsp; <kbd>Up</kbd> <kbd>Down</kbd> move the selected row &nbsp; <kbd>Esc</kbd> back out &nbsp; <kbd>r</kbd> ranked &nbsp; <kbd>b</kbd> best &nbsp; <kbd>l</kbd> run list (browse) &nbsp; <kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd> or <kbd>Ctrl</kbd>+wheel zoom</section>
+</main>
+<script>
+"use strict";
+try{ if(localStorage.getItem("rv-theme") === "dark") document.documentElement.dataset.theme = "dark"; }catch(e){}
+const SVGNS = document.getElementById("nsprobe").namespaceURI;
+let S = null, L = null, lensKey = "", gen = 0, sel = null, stripSel, rankOpen = false, rankCur = 0, pngView = false, pinNotes = null;
+let stEtag = null, lastN = null, picked = new Set(), hover = new Set(), fails = 0, offlineSince = null, recvAt = 0, hoverPt = null;
+const cache = {};
+let RUN = new URLSearchParams(location.search).get("run"), Qs = new URLSearchParams(location.search).get("q") || "", Ss = new URLSearchParams(location.search).get("s") || "", Ts = new URLSearchParams(location.search).get("t") || "";
+if(Ts !== "live" && Ts !== "past") Ts = "";
+let stopped = false, gone = false, listMode = false, RUNS = null, cur = 0, vis = [], cur_el = null, rootsGen = 0, tm = null;
+const url = o => { const p = new URLSearchParams(), a = Object.assign({run: null, q: Qs, s: Ss, t: Ts}, o); for(const k in a) if(a[k]) p.set(k, a[k]); return p.toString() ? "/?" + p : "/"; };      // q, s and t ride in every list URL
+const api = p => RUN ? p + (p.includes("?") ? "&" : "?") + "run=" + encodeURIComponent(RUN) : p;      // the three run fetches carry the run key in browse mode
+const ended = r => r.finished || r.past;                                                           // a past run is drawn like a finished one
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if(cls) e.className = cls; if(text != null) e.textContent = text; return e; };
+const sv = (tag, attrs, text) => { const e = document.createElementNS(SVGNS, tag); for(const k in attrs) e.setAttribute(k, attrs[k]); if(text != null) e.textContent = text; return e; };
+const clear = n => { while(n.firstChild) n.removeChild(n.firstChild); return n; };
+const pad = (n, w) => String(n).padStart(w, "0");
+const mmss = s => { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ":" + pad(s % 60, 2); };
+const age = s => { s = Math.max(0, Math.round(s)); return s < 90 ? s + " s" : Math.round(s / 60) + " min"; };
+const hms = ts => { const d = new Date(typeof ts === "number" ? ts * 1000 : ts); return isNaN(d) ? "" : [d.getHours(), d.getMinutes(), d.getSeconds()].map(x => pad(x, 2)).join(":"); };
+const hm = t => hms(t).slice(0, 5);
+const sci = v => Number(v).toExponential(2), f3 = v => Number(v).toFixed(3), sig4 = v => String(Number(Number(v).toPrecision(4)));
+const num = (v, d) => v === "inf" ? "Infinity" : v === "-inf" ? "-Infinity" : Number(v).toFixed(d);
+const fmtR = v => (v === "inf" || v === "-inf") ? "Infinity" : Math.abs(v) < 1e4 ? Number(v).toFixed(4) : Number(v).toExponential(3);
+const tag = c => (S.run.n_designs == 1 ? "" : c.design + " ") + "#" + pad(c["seq"], 3);      // the design in front of the number when there are several
+const narrow = () => innerWidth < 900;
+const nowSec = () => S ? S.server_now + (Date.now() - recvAt) / 1000 : Date.now() / 1000;
+const cands = () => (S && S.candidates) || [];
+const cand = id => cands().find(c => c.id === id);
+let changed = false;
+function block(name, data, fn, tick){      // tick: a clock bucket that re-renders the block but is not "new data" for the blink
+  const j = JSON.stringify(data), t = String(tick);
+  if(cache[name] === j && cache[name + "#"] === t) return;
+  if(cache[name] !== j) changed = true;
+  cache[name] = j; cache[name + "#"] = t; fn(data);
+}
+
+/* ---------------- polling */
+async function poll(){
+  if(document.hidden || stopped) return;
+  try{
+    const r = await fetch(api("/api/state"), {cache: "no-store", headers: stEtag ? {"If-None-Match": stEtag} : {}});
+    if(r.status === 404 && RUN){ gone = stopped = true; renderStatus(); return; }
+    if(r.status === 304 && S) fails = 0, offlineSince = null;            // unchanged: keep S and recvAt together, so nowSec() keeps counting from the last answer
+    else {
+      if(!r.ok) throw new Error(r.status);
+      S = await r.json(); recvAt = Date.now(); fails = 0; offlineSince = null; stEtag = r.headers.get("ETag");
+      if(S.browse && !RUN){ stopped = true; startList(); return; }
+    }
+    changed = false; render();
+    if(changed){ const d = $("pill").firstChild; d.classList.add("new"); setTimeout(() => d.classList.remove("new"), 400); }
+    if(S.run && S.run.past) stopped = true;                          // a past run does not change: F5 reads it again
+  }catch(e){ if(++fails >= 2 && offlineSince == null) offlineSince = Date.now() / 1000; renderStatus(); }
+}
+function render(){
+  renderStatus();
+  if(!S.run) return;
+  block("numbers", [S.now, S.messages[0]], renderNumbers);
+  block("strip", [S.candidates, sel, S.live && S.live.mtime, rankOpen], renderStrip, Math.floor(nowSec() / 5));
+  block("rank", [S.ranked, rankOpen, rankCur, sel], renderRank);
+  block("trend", [S.trend, S.candidates.map(c => c.id + c.same_as_prev), sel, S.run.started, innerWidth], renderTrend, Math.floor(nowSec() / 3));
+  block("agents", S.agents, renderAgents, Math.floor(nowSec()));
+  block("lists", [S.calls, S.messages], renderLists);
+  ensureLens(); recheckPng();
+  block("spec", sel ? null : (curCand() ? curCand().metrics : null), renderSpec);       // follow mode only: a log row that lands after the lens fetch fills the numbers (a pinned candidate keeps its numbers)
+  block("notes", [notesFor(), notesCand()], renderNotes);
+}
+
+/* ---------------- status block */
+function renderStatus(){
+  const st = $("status"), pill = $("pill"), pt = $("pilltxt");
+  const set = (cls, txt) => { pill.className = "pill " + cls; pt.textContent = txt; st.className = cls === "idle" ? "idle" : cls === "off" ? "off" : ""; document.body.classList.toggle("offline", cls === "off"); };
+  if(offlineSince != null){ set("off", "VIEWER OFFLINE since " + hms(offlineSince)); }
+  else if(gone){ set("grey", "Run not in the list (moved or deleted). l returns to the list."); return; }
+  else if(!S){ set("grey", "WAITING for the server"); return; }
+  else if(!S.run){ set("grey", S.browse ? "BROWSE" : "WAITING for a run under " + S.waiting); }
+  else {
+    const r = S.run, t = nowSec();
+    const act = Math.max(r.last_call_ts || 0, r.transcript_mtime || 0, r.sub_mtime || 0);
+    if(r.finished) set("grey", "DONE  " + mmss(r.wall_s != null ? r.wall_s : (r.last_call_ts || 0) - (r.started || 0)));
+    else if(r.past) set("grey", "ENDED, no result  " + mmss((r.last_call_ts || 0) - (r.started || 0)));
+    else if(t - act >= r.idle_s) set("idle", "IDLE, no activity for " + Math.floor((t - act) / 60) + " min");
+    else set("", "LIVE");
+    $("runname").textContent = narrow() ? "..." + r.name.slice(-8) : r.name;
+    document.title = r.name; $("back").hidden = r.key == null; $("back").href = url();
+    $("elapsed").textContent = ended(r) ? "" : mmss(t - (r.started || t));
+    $("ages").textContent = (r.n_cand_dirs > 1 ? "folder " + r.candidates_dir.split(String.fromCharCode(92)).join("/").split("/").slice(-4, -2).join("/") + "   " : "") + (r.last_call_ts ? "call " + age(t - r.last_call_ts) : "no call yet") + (r.transcript_mtime ? "   txt " + age(t - r.transcript_mtime) : "");
+    renderNow(t);
+  }
+  document.documentElement.style.setProperty("--sh", st.offsetHeight + "px");
+}
+function renderNow(t){
+  const nl = clear($("nowl")), n = S.now, A = S.agents || [], run = A.find(a => a.state === "running");
+  if(!ended(S.run)){
+    nl.append(el("span", "dim", "now: "));
+    if(run){
+      nl.append(el("span", "who", run.type + " "), document.createTextNode("“" + run.desc + "”  " + mmss(t - run.t)));
+      if(run.last) nl.append(el("span", "dim", "  last: "), document.createTextNode(run.last));
+    } else if(n.open_main) nl.append(el("span", "who", "main "), document.createTextNode(n.open_main.name + "  running " + age(t - n.open_main.t)));
+    else nl.append(el("span", "who", "main "), document.createTextNode("thinking  " + age(t - (S.run.last_call_ts || t)) + " since last call"));
+  }
+  const l2 = clear($("l2")), lc = n.last_call;
+  if(lc) l2.append(el("span", "num" + (lc.status !== "ok" ? " red" : ""), "#" + lc["seq"] + " " + lc.tool + " " + lc.status_txt + (lc.dur != null ? " " + lc.dur.toFixed(1) + " s" : "")), el("span", "sep", "|"));
+  const nc = cands()[cands().length - 1];                                  // the age of the newest save; a repeat says since when the lens is the same
+  l2.append(el("span", "", n.last_save_ts ? "saved " + age(t - (nc ? nc.t : n.last_save_ts)) + " ago" + (nc && nc.same_as_prev ? " (same lens since " + age(t - n.last_save_ts) + ")" : "") : "no save yet"));
+  if(n.refused_in_20) l2.append(el("span", "sep", "|"), el("span", "red", n.refused_in_20 + " of last 20 refused"));
+}
+function renderNumbers(){
+  const l3 = clear($("l3")), n = S.now;
+  const part = (lab, txt, v) => {
+    const s = el("span", v && v.since > 0 ? "stale" : "");
+    s.append(el("span", "dim", lab + " "), el("span", "num", txt));
+    if(v){ s.append(el("span", "tag", "#" + v["seq"])); if(v.since > 0) s.append(el("span", "", " (" + v.since + " edits since)")); }
+    return s;
+  };
+  l3.append(part("merit", n.merit ? sci(n.merit.v) : "–", n.merit), el("span", "", "  "));
+  if(n.strehl){ const v = n.strehl.v, i = v.indexOf(Math.min(...v)); l3.append(part("Strehl min", f3(v[i]) + " F" + (i + 1), n.strehl)); }
+  else l3.append(part("Strehl", "–", null));
+  const bc = n.base_id && cand(n.base_id);
+  l3.append(el("span", "dim", "  working from "), el("span", "mono", bc ? tag(bc) : n.base));
+  const m = S.messages[0];
+  $("l4").textContent = m ? "agent: “" + m.text.replace(/\s+/g, " ").slice(0, 140) + "”" : "";
+}
+
+/* ---------------- trend */
+function renderTrend(){
+  const box = clear($("trend")), tr = S.trend, C = S.candidates, nar = narrow();
+  const W = box.clientWidth || 600, H = nar ? 44 : 72, padL = 26, padR = 52, top = 6, bot = 14;
+  const t0 = S.run.started || nowSec(), t1 = ended(S.run) ? (S.run.last_call_ts || nowSec()) : nowSec();
+  const X = t => padL + (t - t0) / Math.max(1, t1 - t0) * (W - padL - padR);
+  const Ys = v => top + (1 - v) * (H - top - bot);
+  const svg = sv("svg", {width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Strehl and merit over time"});
+  const tx = (x, y, s, anchor, col, fs) => svg.append(sv("text", {x, y, "font-size": fs || 9, "text-anchor": anchor || "end", fill: col || "var(--dim)", "font-family": "var(--mono)"}, s));
+  for(const v of [0, 0.5, 1]){ svg.append(sv("line", {x1: padL, x2: W - padR, y1: Ys(v), y2: Ys(v), stroke: "var(--rule)", "stroke-width": 1})); tx(padL - 4, Ys(v) + 3, v.toFixed(1)); }
+  if(!nar && tr.merit.length){
+    const lv = tr.merit.filter(p => p[1] > 0).map(p => Math.log10(p[1])), lo = Math.min(...lv), hi = Math.max(...lv);   // a merit <= 0 has no place on a log scale
+    const Ym = v => top + (hi - Math.log10(v)) / ((hi - lo) || 1) * (H - top - bot);
+    let d = "", prevT = -1, gap = true;
+    if(lv.length){
+      for(const p of tr.merit){
+        if(!(p[1] > 0)){ gap = true; prevT = p[0]; continue; }                 // the path breaks at a non-positive sample
+        const brk = tr.breaks.some(b => b > prevT && b <= p[0]); d += (gap || brk ? "M" : "L") + X(p[0]).toFixed(1) + " " + Ym(p[1]).toFixed(1) + " "; prevT = p[0]; gap = false;
+      }
+      svg.append(sv("path", {d, fill: "none", stroke: "var(--dim)", "stroke-width": 1, opacity: 0.55}));
+      tx(W - padR + 4, top + 20, sci(Math.pow(10, hi)), "start", "var(--dim)", 8); tx(W - padR + 4, H - bot - 1, sci(Math.pow(10, lo)), "start", "var(--dim)", 8);
+    }
+  }
+  for(const b of tr.breaks) svg.append(sv("line", {x1: X(b), x2: X(b), y1: top, y2: H - bot, stroke: "var(--rule)", "stroke-dasharray": "2 2"}));
+  for(const m of tr.merit_edits) svg.append(sv("line", {x1: X(m), x2: X(m), y1: H - bot - 4, y2: H - bot, stroke: "var(--dim)"}));
+  if(tr.saved.length) svg.append(sv("path", {d: tr.saved.map((p, i) => (i ? "L" : "M") + X(p[0]).toFixed(1) + " " + Ys(p[1]).toFixed(1)).join(" "), fill: "none", stroke: "var(--ink)", "stroke-width": 1.5}));
+  for(const p of tr.strehl){
+    const c = sv("circle", {cx: X(p[0]), cy: Ys(p[1]), r: 2.6, fill: p[3] ? "none" : "var(--accent)", stroke: "var(--accent)", "stroke-width": 1});
+    c.append(sv("title", {}, "Strehl min " + f3(p[1]) + "  #" + p[2] + "  " + hms(p[0]) + (p[3] ? "  (subagent)" : "") + "\non " + p[4]));
+    svg.append(c);
+  }
+  const groups = [];                                         // save ticks closer than 6 px merge into one
+  C.forEach(c => { const x = X(c.t), g = groups[groups.length - 1]; if(g && x - g.x < 6) g.cs.push(c); else groups.push({x, cs: [c]}); });
+  let lastLab = -1e9;
+  for(const g of groups){
+    const on = g.cs.some(c => c.id === sel), allRep = g.cs.every(c => c.same_as_prev), tk = sv("g", {class: "tk"});
+    tk.append(sv("rect", {x: g.x - 3, y: H - 11, width: 6, height: 9, fill: allRep ? "none" : (on ? "var(--amb2)" : "var(--ink)"), stroke: on ? "var(--amb-ink)" : "var(--ink)", "stroke-width": 1}));
+    if(g.cs.some(c => c.best)) tx(g.x, H - 12, "BEST", "middle", "var(--ink)");
+    else if(g.x - lastLab >= 28){ tx(g.x, H - 12, pad(g.cs[0]["seq"], 3), "middle"); lastLab = g.x; }
+    tk.append(sv("title", {}, g.cs.map(c => tag(c) + " " + c.label + (c.same_as_prev ? " (same lens as before)" : "")).join("\n")));
+    tk.addEventListener("click", () => select(g.cs[0].id));
+    svg.append(tk);
+  }
+  tx(padL, H - 1, hm(t0), "start"); tx(W - padR, H - 1, ended(S.run) ? hm(t1) : "now", "end");
+  tx(W - padR + 4, top + 8, "Strehl", "start", "var(--accent)", 10);
+  if(!tr.strehl.length) box.append(el("div", "dim", "No full-field Strehl read yet."));
+  box.append(svg);
+}
+
+/* ---------------- strip + ranked */
+function renderStrip(){
+  const box = clear($("chips")), C = S.candidates;
+  let prevDesign = null;
+  for(const c of C){
+    if(prevDesign && c.design !== prevDesign) box.append(el("span", "divd", c.design));
+    prevDesign = c.design;
+    const b = el("button", "chip" + (sel === c.id ? " sel" : ""));
+    if(c.same_as_prev){ const r = el("span", "rep", "·"); r.title = "same lens as the save before"; b.append(r); }
+    b.append(document.createTextNode(pad(c["seq"], 3)));
+    if(sel === c.id){ b.append(document.createTextNode(" " + c.label + " ")); b.append(c.verdict === "clean" ? document.createTextNode("clean") : el("span", "viol", c.nviol + " violations")); }
+    if(c.best) b.append(el("span", "best", "BEST"));
+    b.title = c.id + "  " + c.label;
+    b.onclick = () => select(c.id);
+    box.append(b);
+  }
+  const last = S.run.key != null && ended(S.run);                      // browse mode, run over: the chip says last, not live
+  const lv = el("button", "chip " + (last ? "last" : "live") + (sel === null ? " sel" : ""));
+  if(!last) lv.append(el("span", "dot"));
+  lv.append(document.createTextNode((last ? "last " : "live ") + (S.live ? age(nowSec() - S.live.mtime) : "none")));
+  lv.onclick = () => select(null);
+  box.append(lv);
+  const mode = $("mode");
+  if(sel === null){ mode.textContent = last ? "" : "FOLLOW"; mode.className = ""; }
+  else { const i = C.findIndex(c => c.id === sel), newer = C.length - 1 - i; mode.textContent = "PINNED " + tag(C[i] || {seq: 0, design: ""}) + (newer ? ", " + newer + " newer" : ""); mode.className = "pinned"; }
+  const s = box.querySelector(".chip.sel");
+  if(s && stripSel !== sel){                                          // only the strip scrolls, and only when the selection changes: never the page
+    const lo = s.offsetLeft, hi = lo + s.offsetWidth;
+    if(lo < box.scrollLeft) box.scrollLeft = lo; else if(hi > box.scrollLeft + box.clientWidth) box.scrollLeft = hi - box.clientWidth;
+  }
+  stripSel = sel;
+}
+function renderRank(){
+  const wrap = clear($("rankwrap"));
+  $("chips").hidden = rankOpen; wrap.hidden = !rankOpen;
+  $("rankbtn").className = "btn" + (rankOpen ? " on" : "");
+  if(!rankOpen) return;
+  const t = el("table"); t.id = "rank";
+  const th = el("tr"); ["", "lens", "label", "Strehl min", "merit", "track", ""].forEach(h => th.append(el("th", "", h)));
+  const thead = el("thead"); thead.append(th); t.append(thead);
+  const tb = el("tbody"); let rk = 0;
+  S.ranked.forEach((r, i) => {
+    const tr = el("tr", (r.measured ? "" : "unm") + (i === rankCur ? " cur" : ""));
+    tr.append(el("td", "", r.measured ? String(++rk) : ""), el("td", "", (S.run.n_designs == 1 ? "" : r.design + " ") + pad(r["seq"], 3) + (r.extra ? " +" + r.extra : "")), el("td", "lab", r.label));
+    const s = el("td");
+    if(r.measured){ s.append(document.createTextNode(f3(r.strehl[0]))); s.append(el("span", "tag", "#" + r.strehl[1] + ", measured on " + pad(r.measured_on, 3))); } else s.append(el("span", "dim", "unmeasured"));
+    tr.append(s);
+    const m = el("td"); if(r.merit){ m.append(document.createTextNode(sci(r.merit[0]))); m.append(el("span", "tag", "#" + r.merit[1])); } else m.textContent = "–"; tr.append(m);
+    const k = el("td"); if(r.track != null){ k.append(document.createTextNode(f3(r.track))); k.append(el("span", "tag", "audit")); } tr.append(k);
+    tr.append(el("td", "mark", [r.best ? "BEST" : "", r.latest ? "latest" : ""].filter(Boolean).join(" ")));
+    tr.onclick = () => pinRank(i);
+    tb.append(tr);
+  });
+  t.append(tb); wrap.append(el("div", "dim", "Saved lenses by worst-field Strehl measured on that save. merit is comparable only while the merit function is unchanged."), t);
+}
+function pinRank(i){ const r = S.ranked[i]; rankOpen = false; select(r.id); }
+function select(id){
+  sel = id; pngView = false; pngErr = null; view = null; rankOpen = false; lensKey = "";
+  pinNotes = id ? {n: S.notes, u: S.now.unanswered} : null;
+  ["strip", "rank", "trend", "notes"].forEach(k => delete cache[k]);
+  render();
+}
+
+/* ---------------- lens fetch */
+async function ensureLens(){
+  const id = sel || "live";
+  const key = id + "|" + (id === "live" ? (S.live ? S.live.rel + "|" + S.live.mtime : "none") : "");
+  if(key === lensKey) return;
+  lensKey = key;
+  const my = ++gen;                                                   // only the newest request may change the page or lensKey
+  if(id === "live" && !S.live){ L = null; renderLens(); return; }
+  try{
+    const r = await fetch(api("/api/lens?id=" + encodeURIComponent(id)), {cache: "no-store"});
+    if(my !== gen) return;
+    if(!r.ok){ lensKey = ""; return; }
+    const p = await r.json();
+    if(my !== gen) return;
+    if(p.empty){ lensKey = ""; if(!L || L.id !== id){ L = null; renderLens(); } return; }     // "not now": keep the last good lens of this id
+    if(pngView && (!L || L.png_id !== p.png_id)){ pngView = false; view = null; }       // a PNG is requested only on the user's click
+    L = p;
+    renderLens();
+  }catch(e){ if(my === gen) lensKey = ""; }
+}
+let rechecking = false;
+async function recheckPng(){              // a PNG re-rendered under the same id: while the PNG view is open, each state poll re-reads the LENS (never the PNG) for a new png_rev
+  if(!pngView || !L || pngErr === L.png_id || rechecking) return;
+  const id = sel || "live", my = gen, was = L;
+  rechecking = true;
+  try{
+    const u = api("/api/lens?id=" + encodeURIComponent(id)), r = await fetch(u, {cache: "no-store"});
+    if(!r.ok) return;
+    const p = await r.json();
+    if(my !== gen || L !== was || !pngView || p.empty || p.png_id !== L.png_id || p.png_rev === L.png_rev || pngErr === L.png_id) return;
+    L.png_rev = p.png_rev; view = null; drawBox();                      // a new URL: drawBox makes a new Image
+  }catch(e){} finally { rechecking = false; }
+}
+function curCand(){ return L && L.cand ? cand(L.cand) : null; }
+function renderLens(){
+  if(L && L.surfaces){ if(lastN != null && lastN !== L.surfaces.length) picked.clear(); lastN = L.surfaces.length; }   // cleared when the surface count changes
+  renderCaption(); drawBox(); renderSpec(); renderTable(); renderNotes();
+}
+function renderCaption(){
+  const cap = clear($("caption")), pl = clear($("pnglink"));
+  if(!L){ cap.append(el("span", "dim", "No lens file yet.")); return; }
+  const c = curCand();
+  if(L.is_trail) cap.append(el("span", "work", "WORKING FILE, not saved: "), el("span", "mono", L.file + ", written " + age(nowSec() - L.mtime) + " ago"));
+  else if(c) cap.append(el("span", "mono", tag(c) + " " + c.label));
+  if(pngView){ const b = el("button", "linkbtn", "back to sketch"); b.onclick = () => setPng(false); pl.append(b); }
+  else if(L.png_id){
+    const own = c && L.png_id === c.id, pc = cand(L.png_id);
+    const b = el("button", "linkbtn mono", "as rendered" + (own || !pc ? "" : " " + tag(pc)));
+    b.onclick = () => setPng(true);
+    if(!own && c && pc) pl.append(el("span", "dim", "same lens as " + tag(pc) + "  "));
+    pl.append(b);
+  }
+}
+
+/* ---------------- layout box: zoom, pick, PNG view  */
+let view = null, home = null, img = null, pngErr = null;      // pngErr: the png_id whose load failed; held until the user clicks retry (no timer)
+const box = $("box");
+function boxSize(){ return [box.clientWidth || 600, narrow() ? 220 : 300]; }
+function fitRect(bx){
+  const [W, Hc] = boxSize();
+  let [x0, y0, w, h] = [bx[0] - bx[2] * 0.05, bx[1] - bx[3] * 0.05, bx[2] * 1.1, bx[3] * 1.1];
+  const H = Math.min(Hc, Math.ceil(W * h / w)), a = W / H;
+  if(w / h < a){ const nw = h * a; x0 -= (nw - w) / 2; w = nw; } else { const nh = w / a; y0 -= (nh - h) / 2; h = nh; }
+  return {x: x0, y: y0, w, h, W, H};
+}
+function resetView(){ if(home){ view = Object.assign({}, home); drawBox(); } }
+function setPng(on){ pngView = on; pngErr = null; view = null; renderCaption(); drawBox(); }
+function zoomText(){ const z = home.w / view.w; return z > 1.01 ? z.toFixed(1) + "x  0 resets" : ""; }
+function surfRow(n){ return L && L.surfaces ? L.surfaces[n] : null; }
+function tipText(n){ const s = surfRow(n); if(s && n === 0 && s.thickness === "inf") return "S0 object, not drawn"; return s ? "S" + n + "  R " + fmtR(s.radius) + "  T " + num(s.thickness, 4) + (s.glass ? "  " + s.glass : "") : ""; }
+function setHover(set, text){
+  const tip = $("tip"), same = set.size === hover.size && [...set].every(n => hover.has(n));
+  hover = set;
+  if(set.size && text && hoverPt){ tip.hidden = false; tip.textContent = text; tip.style.left = hoverPt[0] + 12 + "px"; tip.style.top = hoverPt[1] + 8 + "px"; } else tip.hidden = true;
+  if(!same){ applyRows(); drawBox(); }
+}
+function clearBox(){ Array.from(box.querySelectorAll("svg,div.msgbox")).forEach(n => n.remove()); }
+function drawBox(){
+  clearBox();
+  const hint = $("zoomhint");
+  if(!L){ return; }
+  if(pngView){
+    if(pngErr === L.png_id){
+      const m = el("div", "dim msgbox", "PNG not ready yet. "), b = el("button", "linkbtn", "retry");
+      b.onclick = () => { pngErr = null; drawBox(); };                   // the only retry: the user's click
+      m.append(b); box.append(m); hint.textContent = ""; $("raycap").textContent = ""; clear($("legend"));
+      return;
+    }
+    const src = api("/png?id=" + encodeURIComponent(L.png_id) + (L.png_rev ? "&v=" + encodeURIComponent(L.png_rev) : ""));
+    if(!img || img.dataset.src !== src){
+      const me = img = new Image(), pid = L.png_id, mine = () => img === me && pngView && L && L.png_id === pid;      // a late callback of an older image or candidate changes nothing
+      me.dataset.src = src;
+      me.onload = () => { if(mine()){ view = null; drawBox(); } };
+      me.onerror = () => { const ok = mine(); if(img === me) img = null; if(ok){ pngErr = pid; drawBox(); } };
+      me.src = src; return;
+    }
+    if(!img.complete || !img.naturalWidth) return;
+    if(!view){ home = fitRect([0, 0, img.naturalWidth, img.naturalHeight]); view = Object.assign({}, home); }
+    const svg = sv("svg", {viewBox: [view.x, view.y, view.w, view.h].join(" "), height: home.H, preserveAspectRatio: "xMidYMid meet"});
+    svg.append(sv("image", {href: src, x: 0, y: 0, width: img.naturalWidth, height: img.naturalHeight}));
+    box.append(svg); hint.textContent = zoomText();
+    $("raycap").textContent = "saved PNG as rendered by the engine"; clear($("legend"));
+    return;
+  }
+  const K = L.sketch;
+  if(!K.drawable){ box.append(el("div", "dim msgbox", "Layout not drawable: " + K.reason + (K.at != null ? " at S" + K.at : ""))); $("raycap").textContent = ""; clear($("legend")); return; }
+  const [z0, y0, z1, y1] = K.bbox, zl = K.rays && K.rays.ok ? z0 - 0.12 * (z1 - z0) : z0;
+  if(!view){ home = fitRect([zl, -y1, z1 - zl, y1 - y0]); view = Object.assign({}, home); }
+  const k = view.w / home.W;
+  const svg = sv("svg", {viewBox: [view.x, view.y, view.w, view.h].join(" "), height: home.H, preserveAspectRatio: "xMidYMid meet"});
+  const nss = {"vector-effect": "non-scaling-stroke"}, P = p => p[0].toFixed(4) + " " + (-p[1]).toFixed(4), path = pts => pts.map((q, i) => (i ? "L" : "M") + P(q)).join(" ");
+  svg.append(sv("line", Object.assign({x1: zl, x2: z1 + (z1 - z0) * 0.03, y1: 0, y2: 0, stroke: "var(--dim)", "stroke-width": 1, "stroke-dasharray": "10 3 2 3", "pointer-events": "none"}, nss)));
+  const d = L.diff, gch = new Set(d && d.comparable ? d.glass : []);
+  const on = n => picked.has(n) || hover.has(n);
+  for(const e of K.elements){
+    const p = sv("path", Object.assign({d: path(e.pts) + " Z", fill: gch.has(e.surfs[0]) ? "var(--amb1)" : "var(--glass)", stroke: "var(--glass-line)", "stroke-width": 1, "stroke-linejoin": "round"}, nss));
+    p.dataset.surfaces = e.surfs.join(",");
+    p.append(sv("title", {}, "S" + e.surfs[0] + "-S" + e.surfs[1] + "  " + e.glass + (gch.has(e.surfs[0]) ? "  (glass changed)" : "") + (e.asph ? "  (asphere terms not drawn)" : "")));
+    svg.append(p);
+  }
+  for(const f of K.profiles){
+    if(!f.outlined && !on(f.surf)) continue;
+    const hot = on(f.surf);
+    const pp = sv("path", Object.assign({d: path(f.pts), fill: "none", stroke: hot ? "var(--accent)" : "var(--glass-line)", "stroke-width": hot ? 2.5 : 1}, nss));
+    pp.dataset.surface = f.surf; svg.append(pp);
+  }
+  const R = K.rays, cols = ["var(--f1)", "var(--f2)", "var(--f3)", "var(--f4)"];
+  if(R && R.ok) for(const r of R.rays){
+    if(!r.pts.length) continue;
+    svg.append(sv("polyline", Object.assign({points: r.pts.map(P).join(" "), fill: "none", stroke: cols[r.f % 4], "stroke-width": 0.6, opacity: 0.9, "pointer-events": "none"}, nss)));
+    if(r.status !== "ok"){ const q = r.pts[r.pts.length - 1], s = 3 * k; svg.append(sv("path", Object.assign({d: "M" + (q[0] - s) + " " + (-q[1] - s) + "L" + (q[0] + s) + " " + (-q[1] + s) + "M" + (q[0] - s) + " " + (-q[1] + s) + "L" + (q[0] + s) + " " + (-q[1] - s), stroke: "var(--red)", "stroke-width": 1, "pointer-events": "none"}, nss))); }
+  }
+  const fs = 10 * k, txt = (x, y, s, anchor, col) => svg.append(sv("text", {x, y, "font-size": fs, "font-family": "var(--mono)", fill: col || "var(--dim)", "text-anchor": anchor || "middle", "pointer-events": "none"}, s));
+  let lastX = -1e9;
+  for(const e of K.elements){ const x = e.label_z; if((x - lastX) / k < 14) continue; lastX = x; txt(x, -e.label_y - 4 * k, e.asph ? e.surfs.filter(n => L.surfaces[n] && L.surfaces[n].type !== "STANDARD").map(n => "S" + n).join("/") + " asph" : String(e.surfs[0])); }
+  if(K.stop){
+    const hot = on(K.stop.surf), sg = {stroke: hot ? "var(--accent)" : "var(--ink)", "stroke-width": hot ? 2.5 : 2};
+    for(const b of K.stop.bars){ const ln = sv("line", Object.assign({x1: K.stop.z, x2: K.stop.z, y1: -b[0], y2: -b[1]}, sg, nss)); ln.dataset.surface = K.stop.surf; svg.append(ln); }
+    txt(K.stop.z, -K.stop.h - (y1 - y0) * 0.07 - 11 * k, "STOP", "middle", "var(--ink)");
+  }
+  { const hot = on(K.image.surf), ln = sv("line", Object.assign({x1: K.image.z, x2: K.image.z, y1: -K.image.h, y2: K.image.h, stroke: hot ? "var(--accent)" : "var(--ink)", "stroke-width": hot ? 2.5 : 2}, nss)); ln.dataset.surface = K.image.surf; svg.append(ln);
+    txt(K.image.z, K.image.h + 12 * k, "IMG", "middle", "var(--ink)"); }
+  // hit targets last: 8 px transparent strokes over every face, the stop bars and the image line
+  const hit = (d0, surf, tag, attrs) => { const h = sv(tag, Object.assign({fill: "none", stroke: "transparent", "stroke-width": 8, "pointer-events": "stroke"}, attrs, nss)); if(d0) h.setAttribute("d", d0); h.dataset.hit = surf; svg.append(h); };
+  for(const f of K.profiles) hit(path(f.pts), String(f.surf), "path", {});
+  if(K.stop) for(const b of K.stop.bars) hit(null, String(K.stop.surf), "line", {x1: K.stop.z, x2: K.stop.z, y1: -b[0], y2: -b[1]});
+  hit(null, String(K.image.surf), "line", {x1: K.image.z, x2: K.image.z, y1: -K.image.h, y2: K.image.h});
+  box.append(svg); hint.textContent = zoomText();
+  const rc = $("raycap");
+  rc.textContent = K.caption || "";
+  rc.title = R && R.ok ? "paraxial EFL " + R.ray_check.efl.toFixed(6) + "  entrance pupil " + R.ray_check.epp.toFixed(6) + "\n" + Object.entries(R.glass_used).map(e => e[0] + ": " + e[1]).join("\n") : "";
+  if(R && R.ok && R.lost.length) rc.textContent += "  (" + R.lost.join(", ") + ")";
+  const lg = clear($("legend"));
+  if(R && R.ok) L.system.fields.values.forEach((f, i) => { const s = el("span", "", "F" + (i + 1) + " " + sig4(f) + "°"); s.style.color = cols[i % 4]; lg.append(s); });
+}
+function zoomAt(f, px, py){
+  if(!view) return;
+  const z = home.w / (view.w / f); if(z < 1 || z > 40) f = 1;
+  const cx = view.x + px / home.W * view.w, cy = view.y + py / home.H * view.h;
+  view.w /= f; view.h /= f; view.x = cx - px / home.W * view.w; view.y = cy - py / home.H * view.h;
+  if(home.w / view.w <= 1.0001) view = Object.assign({}, home);
+  drawBox();
+}
+(function wireBox(){
+  box.addEventListener("wheel", e => { if(!e.ctrlKey) return; e.preventDefault(); const r = box.getBoundingClientRect(); zoomAt(e.deltaY < 0 ? 1.2 : 1 / 1.2, e.clientX - r.left, e.clientY - r.top); }, {passive: false});
+  let drag = null, moved = 0, lastUp = 0, lastXY = [0, 0];
+  const hitAt = e => { const x = document.elementFromPoint(e.clientX, e.clientY); return x && x.closest ? x.closest("[data-hit],[data-surfaces]") : null; };
+  const surfsOf = h => h.dataset.hit != null ? new Set([+h.dataset.hit]) : new Set(h.dataset.surfaces.split(",").map(Number));
+  box.addEventListener("pointerdown", e => { if(e.target.closest("button")) return; drag = [e.clientX, e.clientY]; moved = 0; });
+  box.addEventListener("pointermove", e => {
+    const r = box.getBoundingClientRect(); hoverPt = [e.clientX - r.left, e.clientY - r.top];
+    if(drag){
+      moved += Math.abs(e.clientX - drag[0]) + Math.abs(e.clientY - drag[1]);
+      if(moved > 4 && view && view.w < home.w - 1e-9){ if(!box.classList.contains("drag")){ box.setPointerCapture(e.pointerId); box.classList.add("drag"); }
+        view.x -= (e.clientX - drag[0]) / home.W * view.w; view.y -= (e.clientY - drag[1]) / home.H * view.h; drawBox(); }
+      drag = [e.clientX, e.clientY]; return;
+    }
+    if(!pngView && L){ const h = hitAt(e); if(h){ const ns = surfsOf(h); setHover(ns, tipText(Math.min(...ns))); } else if(hover.size) setHover(new Set(), ""); }
+  });
+  box.addEventListener("pointerleave", () => { if(!drag && hover.size) setHover(new Set(), ""); });
+  box.addEventListener("pointerup", e => {
+    const was = moved; drag = null; box.classList.remove("drag");
+    if(was > 4 || pngView || !L || e.target.closest("button")) return;
+    const t = Date.now();
+    if(t - lastUp < 350 && Math.abs(e.clientX - lastXY[0]) <= 6 && Math.abs(e.clientY - lastXY[1]) <= 6){ lastUp = 0; resetView(); return; }   // the first click's redraw replaced the svg, so the browser sends no dblclick: pair two close clicks here
+    lastUp = t; lastXY = [e.clientX, e.clientY];
+    const h = hitAt(e);
+    pick(h ? surfsOf(h) : new Set(), !!h);
+  });
+  box.addEventListener("dblclick", resetView);
+  $("zin").onclick = () => zoomAt(1.2, home.W / 2, home.H / 2);
+  $("zout").onclick = () => zoomAt(1 / 1.2, home.W / 2, home.H / 2);
+})();
+function pick(set, scroll){
+  picked = set; applyRows(); drawBox();
+  if(scroll && set.size){ const r = document.querySelector('#lens tbody tr[data-surface="' + Math.min(...set) + '"]'); if(r) r.scrollIntoView({block: "nearest"}); }
+}
+function applyRows(){
+  const tip = $("tip"), s0 = picked.has(0) && !hover.size && L && L.surfaces[0] && L.surfaces[0].thickness === "inf";
+  if(s0){ tip.hidden = false; tip.textContent = tipText(0); tip.style.left = "6px"; tip.style.top = "6px"; } else if(!hover.size) tip.hidden = true;
+  document.querySelectorAll("#lens tbody tr").forEach(r => { const n = +r.dataset.surface; r.classList.toggle("pick", picked.has(n)); r.classList.toggle("hov", hover.has(n) && !picked.has(n)); });
+}
+
+/* ---------------- lens specification block */
+function renderSpec(){
+  const bx = clear($("spec"));
+  if(!L){ return; }
+  const sy = L.system, dv = L.derived, c = curCand(), M = c ? c.metrics : null;
+  const t = el("table"); bx.append(t);
+  const val = (txt, tag, v) => {
+    const td = el("td", "num");
+    if(txt == null){ const s = el("span", "dim", "–"); s.title = "not measured on this lens"; td.append(s); return td; }
+    td.append(el("span", v && v.since > 0 ? "stale" : "", txt));
+    if(tag){ const g = el("span", "tag", tag); if(v && v["seq"] != null) g.title = "log row #" + v["seq"] + "  " + hms(v.ts); td.append(g); }
+    return td;
+  };
+  const row = (...cells) => { const tr = el("tr"); cells.forEach(x => tr.append(x)); t.append(tr); };
+  const k = s => el("td", "k", s), wide = td => { td.colSpan = 3; return td; };
+  const stopTxt = (sy.stop == null ? "–" : "S" + sy.stop) + ", " + dv.n_surf + " surf, " + dv.n_var + " var";          // no STOP: a dash, never "Snull"
+  const ap = sy.aperture, efl = M && M.efl, wf = M && M.wfno, U = sy.units === "MM" ? " mm" : "";      // a length unit only for a millimetre file
+  row(k(ap ? ap.label : "Aperture"), ap && ap.value != null ? val(f3(ap.value) + (ap.unit ? " " + ap.unit : ""), "zmx") : el("td", "", "see file"), k("Track"), dv.folded || dv.track == null ? val("folded", "calc") : val(f3(dv.track) + U, "calc"));
+  if(M){
+    row(k("EFL"), val(efl ? f3(efl.v) + U : null, efl && "#" + efl["seq"], efl), k("WD"), val(Number(dv.wd).toFixed(4) + U, "zmx (last gap)"));
+    row(k("F/#"), val(wf ? f3(wf.v) : null, wf && "#" + wf["seq"], wf), k("NA"), val(wf ? "~" + f3(1 / (2 * wf.v)) : null, wf && "calc", wf));
+  } else {
+    row(k("WD"), val(Number(dv.wd).toFixed(4) + U, "zmx (last gap)"), k("Stop"), el("td", "num", stopTxt));
+  }
+  const fr = wide(el("td", "num")); fr.append(document.createTextNode(sy.fields.type + " Y  " + sy.fields.values.map(sig4).join("  ") + (sy.fields.short ? " ?" : "") + (sy.fields.unit ? " " + sy.fields.unit : "") + (sy.fields.x ? "   X " + sy.fields.x.map(sig4).join("  ") : ""))); fr.append(el("span", "tag", "zmx")); row(k("Field"), fr);
+  const wr = wide(el("td", "num")); wr.append(document.createTextNode(sy.waves.map(w => w.um.toFixed(4) + (w.primary ? "*" : "")).join("  ") + " um")); wr.append(el("span", "tag", "zmx")); row(k("Wave"), wr);
+  if(M){
+    const sr = wide(el("td", "num")), sm = M.strehl;
+    if(sm){ const v = sm.v, mi = v.indexOf(Math.min(...v)), w = el("span", "");
+      v.forEach((x, i) => { if(i) w.append(document.createTextNode("  ")); w.append(el("span", i === mi ? "box" : "", f3(x))); });
+      w.append(document.createTextNode("  min F" + (mi + 1))); sr.append(w); sr.append(el("span", "tag", "#" + sm["seq"])); }
+    else { const s = el("span", "dim", "–"); s.title = "not measured on this lens"; sr.append(s); }
+    row(k("Strehl"), sr);
+    row(k("merit"), val(M.merit ? sci(M.merit.v) : null, M.merit && "#" + M.merit["seq"], M.merit), k("Stop"), el("td", "num", stopTxt));
+  } else { const e = wide(el("td", "dim", "engine numbers: see status line")); row(k("EFL, F/#, Strehl, merit"), e); }
+  bx.append(el("div", "foot", "zmx = read from the lens file   calc = viewer arithmetic   #n = tool-log row (this save only)"));
+}
+
+/* ---------------- lens table + diff */
+function renderTable(){
+  const sum = clear($("dsum")), thead = clear(document.querySelector("#lens thead")), tb = clear(document.querySelector("#lens tbody"));
+  if(!L) return;
+  const d = L.diff, follow = L.is_trail, bc = L.diff_base && cand(L.diff_base);
+  if(d && d.comparable) sum.append(el("span", "num", "vs " + (bc ? tag(bc) : "?") + (follow ? " (newest save)" : "") + ": " + d.n1 + " cells > 1 %, " + d.n10 + " > 10 %" + (d.ng ? ", " + d.ng + " glass" : "") + (follow ? "  (working file: glass filled, > 10 % underlined)" : "")));
+  else sum.append(el("span", "dim", (d && d.summary) || L.diff_summary || ""));
+  const showType = L.surfaces.some(s => s.type !== "STANDARD"), showK = L.surfaces.some(s => s.has_conic);
+  const cols = [["#", "l"], ["", "l"]]; if(showType) cols.push(["Type", "l"]);
+  cols.push(["Radius", ""], ["", "l"], ["Thickness", ""], ["", "l"], ["Glass", "l"], ["Semi-D", ""]);
+  if(showK) cols.push(["Conic", ""], ["", "l"]); cols.push(["Comment", "l"]);
+  const tr0 = el("tr"); cols.forEach(([h, c]) => tr0.append(el("th", c, h))); thead.append(tr0);
+  const cells = (d && d.cells) || {};
+  for(const s of L.surfaces){
+    const tr = el("tr", (s.glass ? "g " : "") + (s.tag === "S" ? "stop" : ""));
+    tr.dataset.surface = String(s.n);
+    const td = (txt, cls, key) => { const c = el("td", cls || "", txt); const dc = key && cells[s.n + ":" + key];
+      if(dc && dc.tier){ if(!follow || key === "g") c.classList.add("d" + dc.tier); else if(dc.tier === 2) c.classList.add("u10"); c.title = dc.old; }
+      tr.append(c); return c; };
+    const flag = (txt, key) => { const c = td(txt, "f"); if(cells[s.n + ":" + key]){ c.classList.add("u"); c.title = "flag changed"; if(!txt) c.textContent = " "; } if(txt === "?") c.title = "solve code not decoded"; };
+    td(String(s.n), "l"); td(s.tag, "tag2");
+    if(showType) td((s.type === "STANDARD" ? "" : s.type) + (s.asph ? "*asph" : ""), "l");
+    td(fmtR(s.radius), "", "r"); flag(s.rflag, "rf"); td(num(s.thickness, 4), "", "t"); flag(s.tflag, "tf"); td(s.glass, "l", "g"); td(num(s.semi_d, 3), "");
+    if(showK){ td(num(s.conic, 4), "", "k"); flag(s.vcon ? "V" : "", "kf"); }
+    const cm = td(s.comment, "cm l"); cm.title = s.comment;
+    tr.onclick = () => pick(new Set([s.n]), false);
+    tr.onmouseenter = () => { hoverPt = null; setHover(new Set([s.n]), ""); };
+    tr.onmouseleave = () => setHover(new Set(), "");
+    tb.append(tr);
+  }
+  applyRows();
+}
+
+/* ---------------- notes */
+function notesCand(){ const c = sel ? cand(sel) : (curCand() || (cands().length ? cands()[cands().length - 1] : null)); return c ? c.id : null; }
+function notesFor(){ const id = notesCand(), src = sel && pinNotes ? pinNotes : {n: S.notes, u: S.now.unanswered}; return {list: (src.n || {})[id] || [], u: src.u}; }
+function renderNotes(){
+  const bx = clear($("notes")), cid = notesCand(), nf = notesFor();
+  if(!cid){ return; }
+  const c = cand(cid), h = el("h2");
+  h.append(el("span", "", "Notes for " + (c ? tag(c) : cid)), el("span", "r" + (nf.u ? " red" : " dim"), nf.u + " findings unanswered in run"));
+  bx.append(h);
+  if(!nf.list.length) bx.append(el("div", "dim", "No findings or answers recorded on this save."));
+  for(const n of nf.list){
+    const d = el("div", "note");
+    if(n.answered){ const a = n.answered; d.append(el("span", "dim", "answers " + tag({seq: a["seq"], design: c ? c.design : ""}) + " " + a.direction + " " + (a.key ? "S" + a.key.join("-S") : "") + ": " + n.kind + " "), document.createTextNode("“" + n.reason + "”")); bx.append(d); continue; }
+    if(n.free){ d.append(el("span", "dim", "answered in #" + pad(n["seq"], 3) + ": "), document.createTextNode("“" + n.reason + "”")); bx.append(d); continue; }
+    const keys = (n.key || []).filter(x => typeof x === "number");
+    d.append(el("span", "mono", n.direction + " " + (n.key ? "S" + n.key.join("-S") : "") + " "), document.createTextNode("“" + n.note + "”"));
+    if(keys.length){
+      d.onmouseenter = () => { hoverPt = null; setHover(new Set(keys), ""); };
+      d.onmouseleave = () => setHover(new Set(), "");
+      d.onclick = () => pick(new Set(keys), true);
+    }
+    if(!n.answers.length) d.append(el("div", "ans red", "-> not answered yet"));
+    for(const a of n.answers) d.append(el("div", "ans", "-> " + a.kind + " in #" + pad(a["seq"], 3) + ": “" + a.reason + "”"));
+    bx.append(d);
+  }
+}
+
+/* ---------------- agents, calls, messages */
+function renderAgents(){
+  const bx = clear($("agents")), A = S.agents;
+  if(A == null){ bx.append(el("h2", "", "Agents"), el("div", "dim", "Agent activity needs the session transcript")); return; }
+  const past = S.run.past, st = a => a.state === "running" && past ? "unfinished" : a.state;      // a dispatch still running in a past run never finished
+  const disp = A.filter(a => !a.reuse), run = A.filter(a => st(a) === "running").length, ref = A.filter(a => a.state === "REFUSED").length;
+  const h = el("h2"); h.append(el("span", "", "Agents"), el("span", "r dim", disp.length + " dispatched, " + run + " running" + (ref ? ", " : "")));
+  if(ref) h.lastChild.append(el("span", "red", ref + " refused"));
+  bx.append(h);
+  const t = nowSec();
+  for(const a of A){
+    const r = el("div", "ag" + (st(a) === "running" ? " run" : ""));
+    const dur = st(a) === "running" && !a.reuse ? t - a.t : a.dur;
+    r.append(el("span", "dim", hms(a.ts)), el("span", "", a.type), el("span", "", a.desc), el("span", "du", dur != null ? mmss(dur) : ""), el("span", "st" + (a.state === "REFUSED" ? " red" : ""), st(a)));
+    const ents = Object.entries(a.calls || {}).sort((x, y) => y[1] - x[1]);
+    const line = a.state === "REFUSED" ? "“" + (a.refusal || "") + "”" :
+      a.n_calls ? a.n_calls + " calls (" + a.n_optivibe + " optivibe): " + ents.slice(0, 4).map(e => e[0] + " " + e[1]).join(", ") + (ents.length > 4 ? ", ..." : "") : (a.reuse ? "" : "no calls yet");
+    r.append(el("span", "c" + (a.state === "REFUSED" ? " red" : ""), line));
+    bx.append(r);
+  }
+}
+function renderLists(){
+  const cb = clear($("calls"));
+  const h = el("h2"); h.append(el("span", "", "Calls (" + (S.run.n_calls > S.calls.length ? "last " + S.calls.length + " of " + S.run.n_calls : S.calls.length) + ")"), el("span", "r dim", "main / sub by dispatch window")); cb.append(h);
+  for(const c of S.calls){
+    const r = el("div", "call"), bad = c.status !== "ok";
+    r.append(el("span", "dim", hms(c.ts)), el("span", "", "#" + c["seq"]), el("span", "dim", c.who), el("span", "", c.tool),
+             el("span", bad ? "red" : "", bad ? c.status.toUpperCase() + " " + c.family : c.status_txt), el("span", "du dim", c.dur != null ? c.dur.toFixed(1) + " s" : ""));
+    r.append(el("span", "a", c.args)); cb.append(r);
+  }
+  const ab = clear($("msgs"));
+  ab.append(el("h2", "", "Agent messages (" + S.messages.length + ")"));
+  if(!S.messages.length) ab.append(el("div", "dim", "No agent transcript found (looked in cc-config/projects and events.jsonl). For an interactive session pass --transcript <file>."));
+  for(const m of S.messages){ const d = el("div", "msg"); d.append(el("span", "t", hms(m.ts)), document.createTextNode("“" + m.text + "”")); ab.append(d); }
+}
+
+/* ---------------- run list (browse mode) */
+const COLS = [["when", "when"], ["run", "run"], ["saves", "saves"], ["wall", "wall"], ["model", "model"], ["state", "state"]];
+const dt = v => new Date(typeof v === "number" ? v * 1000 : v);
+const SORTV = {when: r => r.t0 == null ? null : dt(r.t0).getTime(), run: r => r.name.toLowerCase(), saves: r => r.saves, wall: r => r.wall_s, state: r => r.state};
+function startList(){
+  listMode = true; document.title = "runs"; $("list").hidden = false; $("main").hidden = true; $("q").value = Qs; $("q").oninput = () => setQ($("q").value);
+  $("lrows").textContent = "reading runs..."; renderStatus(); loadRuns();
+}
+async function loadRuns(){
+  const g = rootsGen;
+  try{
+    const r = await fetch("/api/runs", {cache: "no-store"});
+    if(!r.ok) throw new Error(r.status);
+    const j = await r.json();
+    if(g !== rootsGen) return;                                          // a roots answer came in while this list was on the way: it is older
+    const keep = vis[cur] ? vis[cur].key : null;                        // the cursor stays on its run when the list changes under it
+    RUNS = j; fails = 0; offlineSince = null; renderList(keep); renderStatus();
+  }catch(e){ if(rootsGen !== g) return; if(++fails >= 2 && offlineSince == null) offlineSince = Date.now() / 1000; renderStatus(); if(fails < 2) setTimeout(loadRuns, 3000); }
+}
+const tabNow = () => Ts || (RUNS && RUNS.runs.some(r => r.state === "active") ? "live" : "past");      // no t: Live when a run is active
+function setTab(t){ Ts = t; cur = 0; history.replaceState(null, "", url()); renderList(); }
+function setQ(v){ Qs = v; cur = 0; history.replaceState(null, "", url()); renderList(); }
+function addRoot(){ const v = $("rootp").value.trim(); if(v) postRoots({add: v}); }
+async function postRoots(body){
+  const m = $("rooterr");
+  try{
+    const r = await fetch("/api/roots", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}), j = await r.json();
+    if(!r.ok){ m.textContent = j.error || "load failed"; return; }
+    rootsGen++; RUNS = j; m.textContent = ""; if(body.add) $("rootp").value = ""; cur = 0; renderList();
+  }catch(e){ m.textContent = "load failed"; }
+}
+function sortBy(k){ const s = Ss || "-when"; Ss = s === "-" + k ? k : s === k ? "-" + k : (k === "run" || k === "state" ? k : "-" + k); cur = 0; history.replaceState(null, "", url()); renderList(); }
+function renderList(keep){
+  if(!RUNS) return;
+  const R = RUNS, terms = Qs.toLowerCase().split(" ").filter(Boolean), s = Ss || "-when", k = s.replace("-", ""), sign = s[0] === "-" ? -1 : 1;
+  const tab = tabNow(), nl = R.runs.filter(r => r.state === "active").length, inTab = R.runs.filter(r => (r.state === "active") === (tab === "live"));      // the counts and the "of" count are taken before the filter
+  vis = inTab.filter(r => { const h = [r.group, r.name, r.model || "", r.arm || "", r.state].join(" ").toLowerCase(); return terms.every(t => h.includes(t)); });
+  const val = r => (SORTV[k] || SORTV.when)(r), cmp = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+  vis.sort((a, b) => { const x = val(a), y = val(b); return x == null || y == null ? (x == null) - (y == null) : sign * cmp(x, y); });      // a missing value sorts last either way
+  if(keep != null){ const i = vis.findIndex(r => r.key === keep); if(i >= 0) cur = i; }
+  cur = Math.min(cur, Math.max(0, vis.length - 1));
+  $("lt").textContent = "RUNS  " + (terms.length ? vis.length + " of " + inTab.length : inTab.length) + "   " + R.roots.length + (R.roots.length === 1 ? " root" : " roots");
+  $("tlive").textContent = "Live " + nl; $("tpast").textContent = "Past " + (R.runs.length - nl); $("tlive").className = "btn" + (tab === "live" ? " on" : ""); $("tpast").className = "btn" + (tab === "past" ? " on" : "");
+  $("rootnote").textContent = R.saved === false ? "this session only" : "";
+  const rl = clear($("rootl"));
+  R.roots.forEach(p => { const d = el("div", "rl", p); if(R.missing.includes(p)) d.append(el("span", "red", "not a folder")); const x = el("button", "btn", "x"); x.title = "remove"; x.onclick = () => postRoots({remove: p}); d.append(x); rl.append(d); });
+  const want = tab === "live";                                          // the Live tab re-reads the list every 10 s, the Past tab never
+  if(want && tm == null) tm = setInterval(() => { if(!document.hidden) loadRuns(); }, 10000); else if(!want && tm != null){ clearInterval(tm); tm = null; }
+  const box = clear($("lrows")), hd = el("div", "rr hd");
+  COLS.forEach(([c, label]) => { const h = el("span", "", label + (k === c ? (sign < 0 ? " v" : " ^") : "")); if(SORTV[c]) h.onclick = () => sortBy(c); hd.append(h); });
+  box.append(hd);
+  if(!vis.length) box.append(el("div", "dim", !R.roots.length ? "No roots. Load a folder above." : inTab.length ? "0 of " + inTab.length + ' match "' + Qs + '". Esc clears.' : tab === "live" ? "No run is being written now. A run is live while it has no result.json and its log changed in the last hour." : "No runs under " + R.roots.join(", ") + ". A run is a folder holding optivibe_interactions.jsonl or candidates/zmx, at most 4 folders down."));
+  let grp = null;
+  vis.forEach((r, i) => {
+    if(r.group !== grp){ grp = r.group; box.append(el("div", "gh", grp)); }
+    const d = r.t0 == null ? null : dt(r.t0), n = r.name, a = el("a", "rr" + (i === cur ? " cur" : ""));
+    a.href = url({run: r.key});
+    const w = r.state === "active" || r.wall_s == null ? "--" : (r.wall_est ? "~" : "") + mmss(r.wall_s), nm = el("span", "", innerWidth >= 900 || n.length <= 22 ? n : n.slice(0, 4) + "..." + n.slice(-15));
+    nm.title = n;
+    const yr = d && d.getFullYear() === new Date().getFullYear();                      // MM-DD HH:MM this year, YY-MM-DD before
+    a.append(el("span", "", d ? (yr ? "" : pad(d.getFullYear() % 100, 2) + "-") + pad(d.getMonth() + 1, 2) + "-" + pad(d.getDate(), 2) + (yr ? " " + hm(r.t0) : "") : "--"),
+      nm, el("span", "", r.saves + (r.best ? "*" : "")), el("span", "", w), el("span", "", r.model || "--"),
+      el("span", "s-" + r.state, r.state === "active" ? "active " + age(R.server_now - r.last) : r.state));
+    box.append(a);
+    if(i === cur) cur_el = a;
+  });
+}
+function listKey(e){
+  const k = e.key, last = vis.length - 1;
+  if(e.target && e.target.id === "rootp"){ if(k === "Enter"){ addRoot(); e.preventDefault(); } return; }      // in the path box only Enter is ours
+  if(e.target && e.target.tagName === "BUTTON"){ if(k === "Enter") return; if(k === "ArrowDown" || k === "ArrowUp") e.target.blur(); }
+  if(k === "Escape"){ $("q").value = ""; $("q").blur(); setQ(""); }
+  else if(k === "/" && !(e.target && e.target.id === "q")){ $("q").focus(); }
+  else if(k === "ArrowDown") cur = Math.min(last, cur + 1);
+  else if(k === "ArrowUp") cur = Math.max(0, cur - 1);
+  else if(k === "Home" && !(e.target && e.target.id === "q")) cur = 0;
+  else if(k === "End" && !(e.target && e.target.id === "q")) cur = Math.max(0, last);
+  else if(k === "Enter"){ if(vis[cur]) location.href = url({run: vis[cur].key}); }
+  else return;
+  e.preventDefault(); renderList(); if(cur_el && k !== "Escape") cur_el.scrollIntoView({block: "nearest"});
+}
+
+/* ---------------- keys */
+function onKey(e){
+  if(e.ctrlKey || e.altKey || e.metaKey) return;
+  if(gone) return void (e.key === "l" && (location.href = url()));
+  if(listMode) return listKey(e);
+  if(!S || !S.run) return;
+  const C = S.candidates, k = e.key, i = sel === null ? -1 : C.findIndex(c => c.id === sel);
+  if(k === "Escape" && pngView){ setPng(false); e.preventDefault(); return; }
+  if(k === "l" && S.run.key != null){ location.href = url(); e.preventDefault(); return; }      // browse mode: back to the list, filter and sort kept; works with the ranked panel open
+  if(k === "b"){ const b = C.find(c => c.best) || S.ranked.find(r => r.measured); if(b) select(b.id); e.preventDefault(); return; }   // the BEST save, else the best measured row; select() closes the ranked panel
+  if(rankOpen){
+    if(k === "ArrowDown") rankCur = Math.min(S.ranked.length - 1, rankCur + 1);
+    else if(k === "ArrowUp") rankCur = Math.max(0, rankCur - 1);
+    else if(k === "Enter") return void (e.preventDefault(), pinRank(rankCur));
+    else if(k === "r" || k === "Escape") rankOpen = false;
+    else return;
+    delete cache.rank; delete cache.strip; render(); e.preventDefault(); return;
+  }
+  if(k === "ArrowLeft"){ if(C.length) select(C[sel === null ? C.length - 1 : Math.max(0, i - 1)].id); }
+  else if(k === "ArrowRight"){ if(sel !== null) select(i >= C.length - 1 ? null : C[i + 1].id); }
+  else if(k === "Home"){ if(C.length) select(C[0].id); }
+  else if(k === "End") select(null);
+  else if((k === "ArrowUp" || k === "ArrowDown") && picked.size === 1 && L){
+    const n = [...picked][0] + (k === "ArrowDown" ? 1 : -1);
+    if(n < 0 || n >= L.surfaces.length) { e.preventDefault(); return; }
+    pick(new Set([n]), true);
+  }
+  else if(k === "Escape"){ if(picked.size) pick(new Set(), false); else select(null); }
+  else if(k === "r"){ rankOpen = true; rankCur = 0; delete cache.rank; delete cache.strip; render(); }
+  else if(k === "+" || k === "="){ if(home) zoomAt(1.2, home.W / 2, home.H / 2); }
+  else if(k === "-"){ if(home) zoomAt(1 / 1.2, home.W / 2, home.H / 2); }
+  else if(k === "0") resetView();
+  else return;
+  e.preventDefault();
+}
+addEventListener("keydown", onKey);
+const paintTheme = () => { $("theme").textContent = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; };
+$("theme").onclick = () => { const d = document.documentElement.dataset; if(d.theme === "dark"){ delete d.theme; localStorage.removeItem("rv-theme"); } else { d.theme = "dark"; localStorage.setItem("rv-theme", "dark"); } paintTheme(); };
+paintTheme();
+$("tlive").onclick = () => setTab("live"); $("tpast").onclick = () => setTab("past"); $("rootgo").onclick = addRoot;
+$("rankbtn").onclick = () => { rankOpen = !rankOpen; rankCur = 0; delete cache.rank; delete cache.strip; if(S) render(); };
+let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { delete cache.trend; view = null; if(S && S.run){ drawBox(); render(); } }, 80); });
+setInterval(() => { if(S && !document.hidden && !stopped){ renderStatus(); const lv = document.querySelector(".chip.live"); if(lv && S.live) lv.lastChild.textContent = "live " + age(nowSec() - S.live.mtime); } }, 1000);
+setInterval(poll, 3000);
+document.addEventListener("visibilitychange", () => { if(!document.hidden) listMode ? loadRuns() : poll(); });
+poll();
+</script>
+</body>
+</html>

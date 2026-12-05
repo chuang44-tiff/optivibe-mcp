@@ -325,6 +325,38 @@ _PARAXIAL_CAUTION = (
 )
 
 
+def _normalise_keys(params, operand):
+    """Fold top-level keys onto the declared params.
+
+    The accepted set is the tool's own declared ``param_types`` (never a hand list).
+    Returns ``(params_with_canonical_keys, None)`` or ``(params, refusal_envelope)``.
+    """
+    accepted = {k.lower(): k for k in GET_OPERAND_SPEC.param_types}
+    out = {}
+    unknown = []
+    for key, value in params.items():
+        canon = accepted.get(key.lower()) if isinstance(key, str) else None
+        if canon is None:
+            unknown.append(key)
+            continue
+        if canon in out and out[canon] != value:
+            return params, _ac.error_envelope(
+                "get_operand", "operand_param",
+                f"{canon!r} is given twice with different values (a spelling collision); "
+                "pass it once",
+                operand=operand,
+            )
+        out[canon] = value
+    if unknown:
+        return params, _ac.error_envelope(
+            "get_operand", "operand_param",
+            f"unknown param(s) {sorted(map(str, unknown))!r} for get_operand; accepted "
+            f"keys (case-insensitive): {sorted(accepted.values())}",
+            operand=operand,
+        )
+    return out, None
+
+
 def get_operand(session, params):
     """Read one scalar operand SLOT-AWARELY via the 9-arg ``GetOperandValue``.
 
@@ -360,7 +392,13 @@ def get_operand(session, params):
             f"operand must be a non-empty string, got {operand!r}"
         )
 
-    config = params.get("config") if isinstance(params, dict) else None
+    # No top-level key is silently ignored. Match
+    # case-insensitively onto the declared slots; refuse a collision or an unknown key.
+    params, key_error = _normalise_keys(params, operand)
+    if key_error is not None:
+        return key_error
+
+    config = params.get("config")
 
     enum_type = _merit_operand_enum(system)
     try:
@@ -538,6 +576,7 @@ def get_operand(session, params):
             "raw_operand_reading": True,
             "suspicious_sentinel": bool(suspicious),
             "applied_slots": applied_slots,
+            "cells": dict(applied_slots),
             "slot_headers": slot_header_list,
             "config_headline": value,        # S4: the per-config divergence scalar
         }
@@ -595,6 +634,9 @@ GET_OPERAND_SPEC = ToolSpec(
         "flag — pass surf= to read a specific surface. The surface actually used is "
         "echoed as surf_defaulted. "
         "config (None|int|'all') reads the operand at one/every configuration. "
+        "Slot and config names match case-insensitively (Surf acts as surf); an unknown "
+        "top-level key or two spellings with different values is REFUSED, and the "
+        "result's cells echoes the {Header:value} cells written. "
         "ISNA and ISFN are PARAXIAL (below the real NA on a fast lens): their result "
         "carries paraxial_caution pointing at WFNO for the working F/#. "
         "BEFORE YOU TRUST AN MTF OPERAND READING: cross-check the operand reading "

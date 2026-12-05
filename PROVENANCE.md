@@ -57,8 +57,8 @@ derived.
 The built artifacts are for the licensed user's own local use and must never be
 committed or redistributed. The `.gitignore` fence covers `*.db`, the built
 data JSONs (`glass_catalog.json`, `manual_manifest.json`, the description-bearing
-`operand_catalog.json` / `tolerance_operand_catalog.json`, and any local
-`*_descriptions.json`), and `scripts/captures/` (the live-probe captures + the
+`operand_catalog.json` / `tolerance_operand_catalog.json`, and the two local
+`operand_descriptions.json` / `tolerance_operand_descriptions.json`), and `scripts/captures/` (the live-probe captures + the
 verbatim raw description oracles). If you fork this repository, keep the fence
 intact: committing your locally built data would redistribute material derived
 from your vendor license. The committed sources — the `*_synonyms.json` and

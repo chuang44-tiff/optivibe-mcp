@@ -489,8 +489,14 @@ def _record_contradicts_its_flag(gap):
     ``violations=[]`` and the per-gap ``violation`` key absent. No LIVE producer can emit
     that disagreement today (both witnesses are written in one loop pass) — this is
     defence-in-depth, the same tier as T14/T15/T16/T17 and ``coverage.ok is True``.
+
+    The witness mirrors the producer's own rule, and the producer exempts a
+    plane-parallel glass plate (``plate: True``, ``violation: False``, numbers kept), so a
+    gap marked ``plate is True`` (identity on the bool) never contradicts its flag.
     """
     if not isinstance(gap, dict):
+        return False
+    if gap.get("plate") is True:
         return False
     threshold = gap.get("threshold")
     if not _finite_reading(threshold):
@@ -4440,10 +4446,17 @@ def save_candidate(session, params):
         sink.save_as = _recording_save_as
     try:
         # Durable .zmx via the sink (gate + manifest + fsync; never raises).
-        snap = sink.snapshot(label, meta={
+        _cand_meta = {
             "workspace": design_name, "label": label,
             "active_configuration": active_before,
-        }, index=candidate_index, filename=candidate_filename)
+        }
+        # Carry the wizard-block boundary so load_design
+        # can restore it; the key is absent when no boundary exists.
+        _boundary = getattr(session, "_merit_wizard_boundary", None)
+        if isinstance(_boundary, dict):
+            _cand_meta["wizard_boundary"] = dict(_boundary)
+        snap = sink.snapshot(label, meta=_cand_meta,
+                             index=candidate_index, filename=candidate_filename)
     finally:
         if callable(_inner_save_as):
             sink.save_as = _inner_save_as

@@ -52,6 +52,7 @@ from . import _layout_geometry as _geom
 from . import _measurement_common as _mc
 from . import _optimize_common as _oc
 from . import _structural_common as _sc
+from . import _plot_publish as _pp
 from . import analysis_mtf as _amtf
 
 # (A3) The dominant-gap fraction of total_track that, paired with an
@@ -356,6 +357,35 @@ def _never_raise(tool_name):
         return _wrapped
     return _decorate
 
+
+# The three colour/Strehl reads write their full ok
+# envelope as strict JSON to <workspace_root>/evaluation/<stem>_NNNN.data.json and return its path as data_path.
+# The write is the OUTERMOST step inside the tool (above _never_raise, so a config="all" sweep writes ONE file) and
+# the last thing that touches the envelope. A refusal (ok:false) writes nothing and carries no data_path.
+def _data_root(session):
+    """The workspace root string, or None if it cannot be resolved (never raises)."""
+    try:
+        from . import workspace as _ws  # LAZY: workspace -> loop -> registry imports this module
+        root = _ws._resolve_root(session)[0]
+    except Exception:  # noqa: BLE001 -- an unresolvable root is the no_workspace flag, never a raise
+        return None
+    return root if isinstance(root, str) and root else None
+
+
+def _with_data_file(stem):
+    def _decorate(handler):
+        @functools.wraps(handler)
+        def _wrapped(session, params):
+            result = handler(session, params)
+            if isinstance(result, dict) and result.get("ok") is True:
+                try:
+                    _pp.write_data_file(result, _data_root(session), stem)
+                except Exception:  # noqa: BLE001 -- write_data_file never raises; belt and braces
+                    pass
+            return result
+        return _wrapped
+    return _decorate
+
 # Default ring/sample density (locked D5): the probe's stable wavefront density.
 _DEFAULT_SAMP = 6
 # The F and C reference wavelengths (µm) the colour tools PREFER, resolved by VALUE
@@ -640,6 +670,34 @@ def _reay_chief_slots(surf, wave, hy):
     return _slots(Surf=(2, int(surf)), Wave=(3, int(wave)),
                   Hx=(4, 0.0), Hy=(5, float(hy)),
                   Px=(6, 0.0), Py=(7, 0.0))
+
+
+def _reax_chief_slots(surf, wave, hx):
+    # REAX shares REAY's slot map {Surf,Wave,Hx,Hy,Px,Py}. The X
+    # chief ray: Hy=0, Px=Py=0, the field on Hx.
+    return _slots(Surf=(2, int(surf)), Wave=(3, int(wave)),
+                  Hx=(4, float(hx)), Hy=(5, 0.0),
+                  Px=(6, 0.0), Py=(7, 0.0))
+
+
+def _read_field_xs(system):
+    """: the raw field X values ``[x, ...]`` plus an ``unreadable`` flag.
+
+    NEVER raises. A field whose X cannot be read contributes 0.0 and sets ``unreadable``.
+    """
+    xs, unreadable = [], False
+    try:
+        fields = system.SystemData.Fields
+        n = int(fields.NumberOfFields)
+        for i in range(1, n + 1):
+            try:
+                xs.append(float(fields.GetField(i).X))
+            except Exception:  # noqa: BLE001 - an unreadable X -> 0.0 + flag
+                xs.append(0.0)
+                unreadable = True
+    except Exception:  # noqa: BLE001
+        return [], True
+    return xs, unreadable
 
 
 def _lacl_slots():
@@ -2409,6 +2467,8 @@ def analyze_lateral_color(session, params):
     otherwise the system's shortest and longest — never by file order, so the sign stays
     physical. ``wavelength_basis`` + ``wavelengths_used`` name the pair actually used;
     the same four ``analysis_empty`` refusals as analyze_axial_color apply.
+    An X-only field table (every Y 0, some X != 0) is read along X
+    (REAX at Hx) with ``axis: "x"``; every other table reads REAY at Hy with ``axis: "y"``.
 
     Also reports the native Zemax LACL as a LABELED cross-reference. LACL differs on TWO
     axes and both are disclosed: a different paraxial/whole-system CONVENTION (~3.5x —
@@ -2448,20 +2508,45 @@ def analyze_lateral_color(session, params):
                 "SystemData reports 0 fields; no lateral color to read")
 
         flags = list(_coverage_flags(waves))
+        # Pick the axis ONCE. Every field y == 0 and some x != 0
+        # -> evaluate along X (REAX at Hx); anything else keeps the Y path (REAY at Hy).
+        xs, x_unreadable = _read_field_xs(system)
+        all_y_zero = all(y == 0.0 for (_i, y, _h) in fields)
+        x_only = bool(all_y_zero and len(xs) == len(fields) and any(x != 0.0 for x in xs))
+        axis = "x" if x_only else "y"
+        if x_only:
+            max_x = max(abs(x) for x in xs)
+            hxs = [x / max_x for x in xs]
+            op_code, slot_fn = "REAX", _reax_chief_slots
+        else:
+            hxs = [0.0] * len(fields)
+            op_code, slot_fn = "REAY", _reay_chief_slots
+            ignored = [k for k, x in enumerate(xs, start=1) if x != 0.0]
+            if ignored:
+                flags.append(
+                    f"lateral_color(field={ignored}) has a non-zero field X but the table is "
+                    "not X-only: traced at Hx=0, so only the y component of the colour "
+                    "separation is read (the x component is ignored)")
+            elif all_y_zero and x_unreadable:
+                flags.append("lateral_color: field X could not be read, so an X-only table "
+                             "cannot be ruled out; Y axis evaluated")
         per_field = []
         for k, (_idx, _y, hy) in enumerate(fields, start=1):
-            yF, sF = _mc.read_operand_slots(system, "REAY", _reay_chief_slots(image, f_idx, hy))
-            yC, sC = _mc.read_operand_slots(system, "REAY", _reay_chief_slots(image, c_idx, hy))
+            h = hxs[k - 1] if x_only else hy
+            yF, sF = _mc.read_operand_slots(system, op_code, slot_fn(image, f_idx, h))
+            yC, sC = _mc.read_operand_slots(system, op_code, slot_fn(image, c_idx, h))
             fF, fC = _finite_num(yF), _finite_num(yC)
             if fF and fC and not (sF or sC):
                 lc_um = 1000.0 * (yF - yC)
                 per_field.append(_reading(
-                    "REAY", abs(lc_um), False, units="um",
-                    field=k, signed_um=safe_float(lc_um), hy=safe_float(hy)))
+                    op_code, abs(lc_um), False, units="um",
+                    field=k, signed_um=safe_float(lc_um), hy=safe_float(hy),
+                    hx=safe_float(hxs[k - 1])))
             else:
                 per_field.append(_reading(
-                    "REAY", None, True, units="um",
-                    field=k, signed_um=None, hy=safe_float(hy)))
+                    op_code, None, True, units="um",
+                    field=k, signed_um=None, hy=safe_float(hy),
+                    hx=safe_float(hxs[k - 1])))
                 flags.append(f"lateral_color(field={k}) unreadable/suspicious - excluded from max")
 
         max_um, all_susp = _aggregate_clean(per_field, op=max)
@@ -2482,6 +2567,7 @@ def analyze_lateral_color(session, params):
             "tool": "analyze_lateral_color",
             "wave_slots_used": {"wave_F": f_idx, "wave_C": c_idx},
             "image_surface": image,
+            "axis": axis,                        #: "x" on an X-only field table
             "max_lateral_color_um": max_um,      # worst-field |F-C| um, the acceptance number
             "config_headline": max_um,           # per-config divergence scalar
             "per_field": per_field,              # each: value=|um|, signed_um, hy, field, units, suspicious
@@ -2815,6 +2901,14 @@ def analyze_grin_profile(session, params):
 # --------------------------------------------------------------------------- #
 # ToolSpecs (locked D11 — param_types + agent-facing descriptions).
 # --------------------------------------------------------------------------- #
+# The AGENT-FACING handlers: the module-level ``analyze_*`` below stay the plain never-raise handlers (no file), because
+# internal callers use them by name -- tolerance_run's nominal Strehl and ``loop/registry`` (whose source is hashed
+# into the frozen evaluator version, so it must not change). Only the ToolSpec handler below carries the data file
+# (only the agent-facing call writes). ``functools.wraps`` keeps ``__name__``.
+_strehl_file = _with_data_file("strehl")
+_axial_color_file = _with_data_file("axial_color")
+_lateral_color_file = _with_data_file("lateral_color")
+
 GET_FIRST_ORDER_SPEC = ToolSpec(
     name="get_first_order",
     handler=get_first_order,
@@ -2838,7 +2932,7 @@ GET_FIRST_ORDER_SPEC = ToolSpec(
 
 ANALYZE_STREHL_SPEC = ToolSpec(
     name="analyze_strehl",
-    handler=analyze_strehl,
+    handler=_strehl_file(analyze_strehl),
     required_params=(),
     param_types={"best_focus": "boolean", "config": "number", "field": "number",
                  "fields": "array"},
@@ -2864,7 +2958,9 @@ ANALYZE_STREHL_SPEC = ToolSpec(
         "with set_surface_aperture FIRST, so this number is computed on the TRUE "
         "obscured pupil, not the full circle (a central CircularObscuration "
         "min_radius=0, max_radius=R plus an outer CircularAperture forms the "
-        "annulus)."
+        "annulus). Also writes the full returned envelope, unchanged, as strict JSON to "
+        "<workspace_root>/evaluation/strehl_NNNN.data.json: its path is data_path (null plus a "
+        "data_sidecar_failed:<reason> flag if that write failed; a refusal writes none)."
     ),
 )
 
@@ -2890,7 +2986,7 @@ ANALYZE_WAVEFRONT_SPEC = ToolSpec(
 
 ANALYZE_AXIAL_COLOR_SPEC = ToolSpec(
     name="analyze_axial_color",
-    handler=analyze_axial_color,
+    handler=_axial_color_file(analyze_axial_color),
     required_params=(),
     # config is SINGLE-config only (None|int); 'all' is refused. Advertised "number".
     param_types={"full": "boolean", "config": "number"},
@@ -2913,7 +3009,10 @@ ANALYZE_AXIAL_COLOR_SPEC = ToolSpec(
         "F/C pair to fall back on. full=true also returns the FocalShiftDiagram curve (its own Y-zero "
         "reference; domain echoed as curve.domain_um) plus the derived secondary "
         "spectrum — a max over THAT domain, not over wavelengths_used — and asserts the "
-        "scalar agrees with the curve at the resolved wavelengths."
+        "scalar agrees with the curve at the resolved wavelengths. Also writes the full returned "
+        "envelope, unchanged, as strict JSON to <workspace_root>/evaluation/axial_color_NNNN.data.json: "
+        "its path is data_path (null plus a data_sidecar_failed:<reason> flag if that write failed; "
+        "a refusal writes none)."
     ),
 )
 
@@ -2974,7 +3073,7 @@ ANALYZE_RELATIVE_ILLUMINATION_SPEC = ToolSpec(
 
 ANALYZE_LATERAL_COLOR_SPEC = ToolSpec(
     name="analyze_lateral_color",
-    handler=analyze_lateral_color,
+    handler=_lateral_color_file(analyze_lateral_color),
     required_params=(),
     param_types={"config": "number"},
     description=(
@@ -2995,7 +3094,13 @@ ANALYZE_LATERAL_COLOR_SPEC = ToolSpec(
         "as a labeled cross-reference - a different paraxial convention that reads ~3.5x "
         "larger AND, on a wider system, a different wavelength span "
         "(native_lacl_basis / native_lacl_wavelengths_um); disclosed, NOT asserted to "
-        "agree. config (None|int|'all') selects the configuration. See analyze_axial_color."
+        # The next two lines name the axis rule.
+        "agree. When every field lies along X (all Y = 0, some X != 0) the colour is read "
+        "along X and axis is 'x'; otherwise axis is 'y' and a field with X != 0 is flagged. "
+        "config (None|int|'all') selects the configuration. See analyze_axial_color. Also writes the "
+        "full returned envelope, unchanged, as strict JSON to "
+        "<workspace_root>/evaluation/lateral_color_NNNN.data.json: its path is data_path (null plus a "
+        "data_sidecar_failed:<reason> flag if that write failed; a refusal writes none)."
     ),
 )
 

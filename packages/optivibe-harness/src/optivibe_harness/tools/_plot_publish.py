@@ -186,7 +186,8 @@ def publish(build_fn, model, target, minted, stem):
 # The data sidecar (owner rulings)
 # --------------------------------------------------------------------------- #
 #: the CLOSED set of reason tokens in ``data_sidecar_failed:<token>`` -- never exception text
-SIDECAR_REASONS = ("not_serialisable", "exists", "link_unsupported", "write_error")
+#: ``no_workspace``: ``write_data_file`` found no workspace root
+SIDECAR_REASONS = ("not_serialisable", "exists", "link_unsupported", "write_error", "no_workspace")
 SIDECAR_SUFFIX = ".data.json"
 
 # The sidecar's OWN seams: a test that fails the sidecar patches THESE, so the PNG (which uses
@@ -306,6 +307,86 @@ def write_data_sidecar(env, minted):
                 return _sidecar_fail(env, "write_error", minted)
     except Exception:  # noqa: BLE001 -- the sidecar never refuses the call
         return _sidecar_fail(env, "write_error", minted)
+    finally:
+        if tmp is not None:
+            try:
+                _sc_unlink(tmp)
+            except Exception:  # noqa: BLE001 -- a reap fault never refuses the call
+                pass
+
+
+# --------------------------------------------------------------------------- #
+# The minted data file
+# --------------------------------------------------------------------------- #
+DATA_DIR = "evaluation"
+
+
+def _data_index_reader(stem):
+    """Reads EXACTLY ``<stem>_NNNN.data.json`` (``%04d``: 4..9 digits), case-insensitive."""
+    rx = re.compile(r"^%s_(\d{4,9})%s$" % (re.escape(stem), re.escape(SIDECAR_SUFFIX)), re.IGNORECASE)
+
+    def read(name):
+        m = rx.match(name)
+        return int(m.group(1)) if m else None
+    return read
+
+
+def write_data_file(env, root, stem):
+    """Write ``env`` (a SUCCESS envelope with no image beside it) as strict JSON to
+    ``<root>/evaluation/<stem>_NNNN.data.json`` and name it in ``env["data_path"]`` (absolute). MUTATES ``env``;
+    NEVER raises, never refuses: a failure leaves ``data_path`` null and appends ``data_sidecar_failed:<reason>``
+    to ``env["flags"]`` (created if the envelope has none), reasons from the closed ``SIDECAR_REASONS``.
+
+    Exclusive: temp -> ``os.link`` (a foreign file is never touched). A ``FileExistsError`` on the link (a racing
+    writer) retries the next index, ``MAX_MINT_ATTEMPTS`` times, then ``exists``. The bytes are serialised on EVERY
+    attempt (``data_path`` changes), and nothing touches ``env`` after a successful write. Stricter than the PNG
+    sidecar: the parsed bytes must EQUAL ``env`` (``json.dumps`` silently turns a tuple into a list and an int key
+    into a str); a difference is ``not_serialisable``, and the envelope is never rewritten to fit."""
+    tmp = None
+    try:
+        if not isinstance(root, str) or not root:
+            return _sidecar_fail(env, "no_workspace")
+        out_dir = os.path.join(root, DATA_DIR)
+        if not os.path.isabs(out_dir):
+            out_dir = os.path.abspath(out_dir)
+        try:
+            os.makedirs(out_dir, exist_ok=True)
+        except OSError:  # FileExistsError (a FILE named evaluation) is an OSError too
+            return _sidecar_fail(env, "write_error")
+        stem = _stem_of(stem)
+        reader = _data_index_reader(stem)
+        for _ in range(MAX_MINT_ATTEMPTS):
+            index = next_index_in_dir(out_dir, reader)
+            if index is None:
+                return _sidecar_fail(env, "write_error")
+            if index >= 10 ** 9:
+                return _sidecar_fail(env, "exists")
+            env["data_path"] = os.path.join(out_dir, "%s_%04d%s" % (stem, index, SIDECAR_SUFFIX))
+            try:
+                data = canonical_bytes(env)
+                if json.loads(data) != env:
+                    return _sidecar_fail(env, "not_serialisable")
+            except (ValueError, TypeError, RecursionError):
+                return _sidecar_fail(env, "not_serialisable")
+            try:
+                tmp = _sc_make_temp(out_dir, data)
+            except OSError:
+                return _sidecar_fail(env, "write_error")
+            try:
+                _sc_link(tmp, env["data_path"])
+            except FileExistsError:  # a racing writer took the index: reap this temp, try the next index
+                try:
+                    _sc_unlink(tmp)
+                except Exception:  # noqa: BLE001 -- a reap fault never refuses the call
+                    pass
+                tmp = None
+                continue
+            except OSError:
+                return _sidecar_fail(env, "link_unsupported")
+            return None
+        return _sidecar_fail(env, "exists")
+    except Exception:  # noqa: BLE001 -- the data file never refuses the call
+        return _sidecar_fail(env, "write_error")
     finally:
         if tmp is not None:
             try:
