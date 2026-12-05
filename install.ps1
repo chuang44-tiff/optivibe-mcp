@@ -7,7 +7,7 @@
 
       powershell -ExecutionPolicy Bypass -File install.ps1
 
-  It does what the README's Install and Build-the-reference-data sections describe, in order:
+  It does what doc/INSTALL.md's Install and Build-the-reference-data sections describe, in order:
 
     1. creates a virtual environment in .venv, from the Python 3.11+ on PATH or the one
        given by -Python;

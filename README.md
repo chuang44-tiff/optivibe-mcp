@@ -7,7 +7,7 @@ It is experimental.
 ![The run viewer following an agent's design run: the lens sketch with a scale bar, the saved candidates and the merit trend](doc/run-viewer/run-viewer.gif)
 
 *The run viewer replaying one unattended agent run: a 60× objective reworked into a 10× / NA 0.45 objective, track
-183 → 76 mm and worst-field Strehl 0.17 → 0.95 across its saved lenses. [The run, and how it was
+183 → 76 mm and worst-field Strehl 0.17 → 0.95 from its first saved lens to its last. [The run, and how it was
 measured](demos/opus-chains-0-2-6/README.md).*
 
 ## Quick start
@@ -18,10 +18,11 @@ On Windows with a ZOS-API licensed OpticStudio and Python 3.11+, in a virtual en
 pip install optivibe-mcp "optivibe-reference[manual]"
 optivibe-build-data --probe
 claude mcp add optivibe -- C:/path/to/venv/Scripts/optivibe-mcp.exe
+optivibe-doctor
 ```
 
-`optivibe-build-data` builds the reference data from your own OpticStudio install (`--probe` opens OpticStudio once).
-`where optivibe-mcp` prints the path to register. On [PyPI](https://pypi.org/project/optivibe-mcp/) and in the
+`optivibe-build-data` builds the reference data from your own OpticStudio install (`--probe` briefly opens OpticStudio).
+`where optivibe-mcp` prints the path to register, and `optivibe-doctor` checks the install. On [PyPI](https://pypi.org/project/optivibe-mcp/) and in the
 official [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.chuang44-tiff/optivibe-mcp)
 as `io.github.chuang44-tiff/optivibe-mcp`. Installing from a clone, the manual install and the reference data in
 detail: [doc/INSTALL.md](doc/INSTALL.md).
@@ -29,8 +30,8 @@ detail: [doc/INSTALL.md](doc/INSTALL.md).
 ## What it does
 
 - **95 typed tools** drive OpticStudio over the ZOS-API: load and edit lenses, analyse, optimize, trial glass swaps
-  and tolerance. Each returns a result envelope with read-backs instead of raising, so the agent checks a value rather
-  than assuming a call worked.
+  and tolerance, with aspheres, coordinate breaks, fold mirrors, gratings and gradient-index media. Each returns a
+  result envelope with read-backs instead of raising, so the agent checks a value rather than assuming a call worked.
 - **Skills and subagents** carry a design through form, glass choice and tolerancing (see [Skills](#skills)).
 - **The run viewer** (`optivibe-viewer`) is a read-only local page that follows a run as the agent works: the lens
   sketch, each saved candidate, the reviews and the last calls. It opens on the first optimize, and the Claude desktop
