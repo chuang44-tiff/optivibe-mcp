@@ -918,6 +918,16 @@ class Handler(BaseHTTPRequestHandler):
             self._json(403, {"error": "bad host"})
         return ok
 
+    def _is_view(self, path):
+        """A view (for --quit-unviewed): the page itself, or a fetch from this page; a request from another site never counts."""
+        site = self.headers.get("Sec-Fetch-Site")
+        if site is not None:
+            return site in ("same-origin", "none")
+        ref = self.headers.get("Referer")
+        if ref:
+            return (urlparse(ref).hostname or "") in ("127.0.0.1", "localhost")
+        return path == "/"
+
     def do_POST(self):
         if not self._host_ok():
             return
@@ -940,7 +950,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return
         u = urlparse(self.path)
-        if u.path == "/" or self.headers.get("Sec-Fetch-Site") or self.headers.get("Referer"):
+        if self._is_view(u.path):
             self.server.last_request = time.time()                  # --quit-unviewed: only a VIEW counts as "someone is looking": the page itself, or a
             # browser's fetch (every modern browser sends Sec-Fetch-Site or Referer; http.client and urllib send neither, so a plain HTTP probe is no view)
         q = parse_qs(u.query)

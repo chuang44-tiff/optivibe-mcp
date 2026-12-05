@@ -170,7 +170,7 @@ def iter_glass_records(path):
         elif ln.startswith("IT ") and have:
             p = ln.split()
             w, t, d = _field(p, 1), _field(p, 2), _field(p, 3)
-            if None not in (w, t, d) and d > 0:
+            if None not in (w, t, d) and d > 0 and t >= 0:      # a negative transmission is a corrupt row: drop it
                 it.append([w, t, d])
         elif ln.startswith("TD ") and have:
             td = [parse_float(x) for x in ln.split()[1:]]
