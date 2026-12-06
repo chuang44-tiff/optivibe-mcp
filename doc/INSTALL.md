@@ -116,7 +116,7 @@ The equivalent JSON configuration:
 ```
 
 After a PyPI install you can register the `optivibe-mcp` command instead. Give its full path
-(`where optivibe-mcp` prints it while the environment is active):
+(`where.exe optivibe-mcp` prints it while the environment is active; in PowerShell, `where` alone means something else):
 
 ```bash
 claude mcp add optivibe -- C:/path/to/venv/Scripts/optivibe-mcp.exe
@@ -150,6 +150,29 @@ If an input is missing the corresponding step is skipped: that tool (glass or
 manual search, or operand/tolerance lookup) returns a typed "unavailable" result
 and the rest of the server keeps working. Details and the data-source ledger are
 in [PROVENANCE.md](../PROVENANCE.md).
+
+## Other MCP clients
+
+Any MCP client can run the server. Most take a JSON entry like this one:
+
+```json
+{ "mcpServers": { "optivibe": { "command": "C:/path/to/venv/Scripts/optivibe-mcp.exe", "args": [] } } }
+```
+
+The tools, the reference layer and `optivibe-viewer` work in every client. The skills (`.claude/skills/`), the
+subagents (`.claude/agents/`) and the hooks below are Claude Code features.
+
+## Hooks
+
+Running Claude Code from a clone turns on the hooks in `.claude/settings.json`:
+
+- `run_viewer_launch_hook.py`, before each `optimize`: starts the run viewer if it is not running, and tells the
+  agent its address once.
+- `glass_clock_hook.py`, on each prompt, after glass trials and loads, and at a stop: keeps a wall-clock budget for
+  the glass search, reports the elapsed time after each trial, and blocks a stop (at most twice per prompt) while
+  another trial still fits the budget.
+
+To turn a hook off, remove its entry from `.claude/settings.json`.
 
 ## Glass tools
 

@@ -6,26 +6,39 @@ It is experimental.
 
 ![The run viewer following an agent's design run: the lens sketch with a scale bar, the saved candidates and the merit trend](doc/run-viewer/run-viewer.gif)
 
-*The run viewer replaying one unattended agent run: a 60× objective reworked into a 10× / NA 0.45 objective, track
-183 → 76 mm and worst-field Strehl 0.17 → 0.95 from its first saved lens to its last. [The run, and how it was
-measured](demos/opus-chains-0-2-6/README.md).*
+*The run viewer replaying one unattended agent run, saved lens by saved lens, as a 60× objective is reworked into a
+10× / NA 0.45 objective. [The run, and how it was measured](demos/opus-chains-0-2-6/README.md).*
 
 ## Quick start
 
-On Windows with a ZOS-API licensed OpticStudio and Python 3.11+, in a virtual environment:
+On Windows with a ZOS-API licensed OpticStudio and Python 3.11+, in PowerShell:
 
-```bash
+```powershell
+python -m venv .venv; .\.venv\Scripts\Activate.ps1
 pip install optivibe-mcp "optivibe-reference[manual]"
 optivibe-build-data --probe
-claude mcp add optivibe -- C:/path/to/venv/Scripts/optivibe-mcp.exe
-optivibe-doctor
+claude mcp add optivibe -- (Get-Command optivibe-mcp).Source
+optivibe-doctor --engine
 ```
 
-`optivibe-build-data` builds the reference data from your own OpticStudio install (`--probe` briefly opens OpticStudio).
-`where optivibe-mcp` prints the path to register, and `optivibe-doctor` checks the install. On [PyPI](https://pypi.org/project/optivibe-mcp/) and in the
-official [MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.chuang44-tiff/optivibe-mcp)
-as `io.github.chuang44-tiff/optivibe-mcp`. Installing from a clone, the manual install and the reference data in
-detail: [doc/INSTALL.md](doc/INSTALL.md).
+`optivibe-build-data` builds the reference data from your own OpticStudio install (`--probe` briefly opens
+OpticStudio), and `optivibe-doctor --engine` checks the install and opens OpticStudio once to prove the ZOS-API
+licence. On [PyPI](https://pypi.org/project/optivibe-mcp/) and in the official
+[MCP Registry](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.chuang44-tiff/optivibe-mcp) as
+`io.github.chuang44-tiff/optivibe-mcp`.
+
+**PyPI gives you the server and its commands.** The skills, subagents and hooks live in this repository's `.claude/`
+folder: clone it and run Claude Code from the clone to use them. Other MCP clients, a clone install, the manual
+install and the reference data in detail: [doc/INSTALL.md](doc/INSTALL.md).
+
+### Try it
+
+With the server registered, ask your agent, for example:
+
+- *"Find glass pairs for an apochromatic doublet and explain the trade-offs."* (reference data only, no OpticStudio)
+- *"Load demos/seeds/seed_BEST_apo60x.zmx, report its first-order properties and draw its layout."*
+
+Saved lenses, snapshots and logs go under the folder Claude Code runs in, or under `OPTIVIBE_WORKSPACE_ROOT` if set.
 
 ## What it does
 
@@ -46,8 +59,8 @@ generate it from your own licensed OpticStudio install.
 
 | Demo | Result |
 |---|---|
-| [Two agent chains on 0.2.6: a 10× objective and a 266 nm wafer objective](demos/opus-chains-0-2-6/README.md) | On the 10×, the share of simulated builds diffraction limited rose at each step: 18.3 %, 26.3 %, 32.6 % |
 | [A 60× objective reworked into a 10× apochromat, unattended](demos/walk-in-10x/README.md) | Strehl ≥ 0.935 at all four field points in one run |
+| [Two agent chains on 0.2.6: a 10× objective and a 266 nm wafer objective](demos/opus-chains-0-2-6/README.md) | On the 10×, the share of simulated builds diffraction limited rose at each step: 18.3 %, 26.3 %, 32.6 % |
 | [The same job on a local model](demos/local-model-10x/README.md) | Strehl ≥ 0.834 with a tuned brief; the page says where it trails Opus |
 | [Refining a 20× zoom](demos/zoom-20x/README.md) | Blur at the worst zoom position more than halved; the distortion target missed |
 | [Does the agent design better when it sees the drawing?](demos/vision-ab/README.md) | Every vision run made a shorter lens: 70–100 mm against 140–221 mm |
@@ -86,7 +99,7 @@ The skills are examples, not a fixed pipeline: combine them as your design needs
 
 Experimental, early-stage and provided as-is. It has been developed against a single OpticStudio version
 (2025 R1) on Windows; other versions are unverified. Running another version or licence tier? Please
-[open an issue](../../issues/new/choose) with the output of `python -m optivibe_doctor --engine`, whether it works or
+[open an issue](https://github.com/chuang44-tiff/optivibe-mcp/issues/new/choose) with the output of `python -m optivibe_doctor --engine`, whether it works or
 not.
 
 ## Contributing & licensing
