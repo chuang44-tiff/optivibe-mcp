@@ -172,7 +172,8 @@ Running Claude Code from a clone turns on the hooks in `.claude/settings.json`:
   the glass search, reports the elapsed time after each trial, and blocks a stop (at most twice per prompt) while
   another trial still fits the budget.
 
-To turn a hook off, remove its entry from `.claude/settings.json`.
+To turn a hook off, remove its entry from `.claude/settings.json`; the glass clock also turns off with
+`OPTIVIBE_GLASS_CLOCK_MODE=off`.
 
 ## Glass tools
 

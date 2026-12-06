@@ -11,7 +11,8 @@ It is experimental.
 
 ## Quick start
 
-On Windows with a ZOS-API licensed OpticStudio and Python 3.11+, in PowerShell:
+On Windows with a ZOS-API licensed OpticStudio and Python 3.11+, in PowerShell (if activation is blocked, run
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once):
 
 ```powershell
 python -m venv .venv; .\.venv\Scripts\Activate.ps1
@@ -36,7 +37,7 @@ install and the reference data in detail: [doc/INSTALL.md](doc/INSTALL.md).
 With the server registered, ask your agent, for example:
 
 - *"Find glass pairs for an apochromatic doublet and explain the trade-offs."* (reference data only, no OpticStudio)
-- *"Load demos/seeds/seed_BEST_apo60x.zmx, report its first-order properties and draw its layout."*
+- From a clone: *"Load demos/seeds/seed_BEST_apo60x.zmx, report its first-order properties and draw its layout."*
 
 Saved lenses, snapshots and logs go under the folder Claude Code runs in, or under `OPTIVIBE_WORKSPACE_ROOT` if set.
 
