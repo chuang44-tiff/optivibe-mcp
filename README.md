@@ -4,10 +4,10 @@
 OpticStudio, and skills that take a lens from its first form through glass choice to an as-built tolerance check.
 It is experimental.
 
-![The run viewer following an agent's design run: the lens sketch with a scale bar, the saved candidates and the merit trend](doc/run-viewer/run-viewer.gif)
+![An agent's design run replayed in the run viewer: the brief, the optimizer at work, subagents reviewing a saved lens, the kept best, then the glass and tolerancing stages](doc/run-viewer/run-viewer.gif)
 
-*The run viewer replaying one unattended agent run, saved lens by saved lens, as a 60× objective is reworked into a
-10× / NA 0.45 objective. [The run, and how it was measured](demos/opus-chains-0-2-6/README.md).*
+*Replayed in the run viewer: an agent reworks a 60× objective into a 10× / NA 0.45 objective, with subagents reviewing
+its saved lenses, then finishes the glass and tolerances it for the build. [The runs, and how they were measured](demos/opus-chains-0-2-6/README.md).*
 
 ## Quick start
 
