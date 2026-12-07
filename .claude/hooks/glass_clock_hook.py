@@ -248,8 +248,10 @@ def stop_decision(st, elapsed, budget_s=DEFAULT_BUDGET_S):
     if elapsed >= budget_s:
         return "allow", "out_of_time", None
     cov = st["coverage"]
-    owed_fits = bool(st["owed"]) and elapsed + longest <= budget_s
-    sweep_fits = bool(cov) and not cov.get("sweep_done") and elapsed + 2 * longest <= budget_s
+    # no fit claim without an ok trial -- a restored-only failure leaves longest 0.0, and a "fits" measured against a
+    # 0.0-min call is not a measurement
+    owed_fits = longest > 0 and bool(st["owed"]) and elapsed + longest <= budget_s
+    sweep_fits = longest > 0 and bool(cov) and not cov.get("sweep_done") and elapsed + 2 * longest <= budget_s
     if owed_fits:
         which, why = "(a) a partner re-try is owed and fits", "owed_fits"
     elif sweep_fits:

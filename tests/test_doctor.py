@@ -5402,8 +5402,9 @@ _SHADOW_MCP = {
     "mcp/server/__init__.py": (
         "class Server(object):\n"
         "    \"\"\"An mcp 2.x-shaped Server: imports perfectly, has no list_tools.\"\"\"\n"
-        "    def __init__(self, name, instructions=None):\n"
+        "    def __init__(self, name, version=None, instructions=None):\n"
         "        self.name = name\n"
+        "        self.version = version\n"
         "        self.instructions = instructions\n"),
     "mcp/server/stdio.py": "def stdio_server(*args, **kwargs):\n    raise NotImplementedError\n",
     "mcp/server/models.py": "class InitializationOptions(object):\n    pass\n",

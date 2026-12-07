@@ -25,8 +25,12 @@ FSYNC_ENABLED: bool = True
 
 # Volatile CPython object address (e.g. " at 0x000001E1F2B4D880") seen in the
 # repr of typed .NET object handles and System.Double[] arrays (probe A2). It is
-# non-deterministic, so it is scrubbed to keep the corpus diffable.
-_ADDR_RE = re.compile(r" at 0x[0-9A-Fa-f]+")
+# non-deterministic, so it is scrubbed to keep the corpus diffable. It is scrubbed
+# ONLY inside an angle-bracketed object repr, directly before the closing ">"
+# (``<System.Double[] at 0x...>``, ``<foo.Bar object at 0x...>``): the match may not
+# cross "<", ">" or a quote, so user text such as a design named "X at 0x9" is kept
+# verbatim (owner ruling). Group 1 (the text up to the address) is kept.
+_ADDR_RE = re.compile(r"(<[^<>'\"]*?) at 0x[0-9A-Fa-f]+(?=>)")
 
 
 def utc_now_iso() -> str:
@@ -61,7 +65,7 @@ def safe_repr(obj, limit: int = 2000) -> str:
         return f"<unreprable {type_name}: {exc_text}>"
 
     # Scrub the volatile address BEFORE truncation (it can sit anywhere).
-    text = _ADDR_RE.sub("", text)
+    text = _ADDR_RE.sub(r"\1", text)
 
     if len(text) > limit:
         dropped = len(text) - limit
@@ -110,7 +114,7 @@ def safe_exc(exc, repr_form: bool = False, limit: int = 2000) -> str:
         except BaseException:  # noqa: BLE001 — even the type name is hostile
             return "<unprintable exception>"
     try:
-        text = _ADDR_RE.sub("", text)
+        text = _ADDR_RE.sub(r"\1", text)
         if len(text) > limit:
             text = text[:limit] + "...[truncated %d chars]" % (len(text) - limit)
         return text
@@ -227,6 +231,32 @@ def exclusive_temp(d, mkdir=False, prefix=".mtf_vs_field_tmp_", suffix="", keep_
             err.left_in_place = getattr(exc, "left_in_place", None)  # a temp it could not reap
             raise err from None
     raise FileExistsError(f"3 random temp names in {d!r} already existed; nothing was created")
+
+
+#: attempts and first back-off for ``replace_with_retry``; the sleep doubles (50, 100, 200, 400 ms)
+REPLACE_ATTEMPTS = 5
+REPLACE_FIRST_SLEEP_S = 0.05
+_sleep = time.sleep  # module-level name: tests patch ``_io._sleep`` to skip the real wait
+
+
+def replace_with_retry(src, dst) -> None:
+    """``os.replace(src, dst)``, retried on ``PermissionError`` only.
+
+    On Windows a replace ONTO a name is refused (WinError 5) while another process, the run viewer, has it
+    open for reading; that read lasts milliseconds. Up to ``REPLACE_ATTEMPTS`` attempts, sleeping 50 ms then
+    doubling between them (none after the last). The final ``PermissionError`` propagates unchanged, so a caller
+    reports a failure exactly as before; any other exception propagates at once. No platform branch: a POSIX
+    replace never raises ``PermissionError`` for a reader, so the loop costs nothing there."""
+    delay = REPLACE_FIRST_SLEEP_S
+    for attempt in range(1, REPLACE_ATTEMPTS + 1):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == REPLACE_ATTEMPTS:
+                raise
+        _sleep(delay)
+        delay *= 2
 
 
 def atomic_write_bytes(path, data: bytes) -> None:

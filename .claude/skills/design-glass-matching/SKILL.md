@@ -57,10 +57,12 @@ performance, polychromatic RWCE at every field against a control given the same 
    does not judge, and working distance, which it does not read, so check them on the re-rested arm (`check_clearance`, the track and the thickest element against the start lens).
    `trial_glass_swaps` (which edits the lens while it runs, then restores it) and `substitute_glass` may be held behind a
    permission rule that asks the user first. If a call is denied, do not work around it: report the sets you would trial,
-   or the swap you would keep, and stop.
+   or the swap you would keep, and stop. A run hook's review hold is not a permission denial: run the review it names,
+   then go on.
 5. **After every keep**, a keep from a re-try included, look before you search on: the keep is a stage end, so save
-   it and run `design-vision-review` with its seq, giving the start lens's track and thickest element in the design
-   intent (about a minute). The review is advice and the readings decide, but answer each finding it records. Then
+   it and run `design-vision-review` with its seq, giving the start lens's track, EFL and thickest element in the design
+   intent (about a minute). The review is advice and the readings decide, but answer each finding it records: here
+   by declining with a measurement or by handing the form back, never by adding a merit row. Then
    the next trial call re-tries the kept slot's cemented partner
    on the new lens, then the kept slot, then pairs from the screen's leading slots. This is a loop, not one step: each
    keep starts it again, so a keep that came from a partner re-try needs its own partner re-try (in one test both 10x
@@ -74,7 +76,8 @@ performance, polychromatic RWCE at every field against a control given the same 
    (both 20x runs so far claimed a form limit with the open slots printed in front of them). If, with the screen measured, the best rested swap moved the worst field only a
    small part of what the target needs, hand the form back to optimize-loop for one attempt within what the brief
    allows, run to rest, re-screen the slots that moved, and judge again: a target met, a search exhausted within the
-   brief, and a form limit are three different reports; say which, and why. Run the final lens to rest.
+   brief, and a form limit are three different reports; say which, and why. Run the final lens to rest. Delivery is `promote_best`, after both reviews (vision and
+   aberration) on that lens.
 6. **Clock and report.** No tool tells the full time: report `search_wall_s` as the measured glass-search time and
    the optimizer's `wall_time_s` before it (each `optimize` envelope) as the measured form-rest subtotal, total elapsed
    time as unavailable, never a guess. Report per slot the reason, lever, candidates, and each trial beside its control at every field where

@@ -14,7 +14,7 @@ from test_package import (BLOCKED_ROOTS, PACKAGE_DIRS, RECEIPT_ENV,
                           _import_guard_source, _repo_root)
 
 SERVER_NAME = "optivibe"
-LIBRARY_DISTRIBUTION = "mcp"
+SERVER_DISTRIBUTION = "optivibe-mcp"
 ARTIFACT_DIR_ENV = "OPTIVIBE_TEST_ARTIFACT_DIR"
 BOOT_TIMEOUT_SECONDS = 180
 CORRELATED_REPLIES = 2
@@ -193,10 +193,10 @@ def test_server_boots_and_serves_its_manifest():
     assert boot["server_info"].get("name") == SERVER_NAME, (
         "the server announced itself as %r" % (boot["server_info"].get("name"),))
     assert boot["server_info"].get("version") == importlib.metadata.version(
-        LIBRARY_DISTRIBUTION), (
-        "the announced version %r is not the installed protocol library version %r"
+        SERVER_DISTRIBUTION), (
+        "the announced version %r is not the installed optivibe-mcp version %r"
         % (boot["server_info"].get("version"),
-           importlib.metadata.version(LIBRARY_DISTRIBUTION)))
+           importlib.metadata.version(SERVER_DISTRIBUTION)))
     assert boot["instructions"].strip(), "the server served no instructions"
     absent = sorted(REFERENCE_DOOR_NAMES - set(boot["names"]))
     assert absent == [], "the composed manifest is missing %r" % (absent,)

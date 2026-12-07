@@ -79,6 +79,7 @@ import math
 
 from ..errors import ToolParamError
 from . import _measurement_common as _mc
+from ._measurement_common import _transport_loss
 from . import _solve_cells as _sc
 from . import _structural_common as _struct
 # THE TOLERANCE IMPORT IS THE REASON THIS DIRECTION IS FIXED. The design requires the two height
@@ -469,6 +470,9 @@ def _primary_wave(system):
         primary = [w for w in range(1, int(waves.NumberOfWavelengths) + 1)
                    if bool(waves.GetWavelength(w).IsPrimary)]
     except Exception as exc:  # noqa: BLE001 — an unreadable wavelength set is a DECLINE
+        loss = _transport_loss(exc)
+        if loss is not None:
+            raise loss  # a lost channel is not "unreadable": dispatch serves session_closed
         return None, ("the system's wavelength set could not be read (%s)"
                       % (_ss._safe_repr(exc),))
     if len(primary) != 1:

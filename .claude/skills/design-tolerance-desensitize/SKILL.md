@@ -1,19 +1,28 @@
 ---
 name: design-tolerance-desensitize
-description: Use as the last finishing stage (stage C), after optimize-loop has built the form (stage A) and design-glass-matching has closed colour (stage B), when the lens meets its nominal spec with margin and the goal is an as-built spec - to find what is sensitive and make the lens less so.
+description: Use when a lens meets its nominal spec with margin and the goal is an as-built spec - to find what is sensitive and make the lens less so. Works on any lens at rest, after form or glass work, or blended with optimize-loop in one session.
 ---
 
 # Desensitize: the as-built finishing stage
 
-Stage order is A (form), B (glass for colour), C (this). Start from B's lens at rest. The lens has a **nominal** spec it
-already beats and an **as-built** spec it must meet. Stage C spends the margin between them. If the brief gives no
+Start from a lens at rest. The lens has a **nominal** spec it already beats and an **as-built** spec it must meet;
+this skill spends the margin between them. If the brief gives no
 as-built spec, ask for one or state the one you use. Judge on the as-built measure, never on the merit value.
 
-**This stage is ordinary optimization.** optimize-loop's rules hold: bound a variable before you free it, compare only
+**Required reviews.** Running them is required; what they say is advice. A checkpoint is a candidate going to a yield
+read (a gauge pair or the closing Monte Carlo) and the lens after a large move (stop moved, element added or removed,
+glass changed): `check_clearance`, `save_candidate(design_name=..., label=...)` with render on (`render=False` is only
+for recording a judgment), then `design-vision-review` with its seq, giving the start lens's track, EFL and thickest
+element in the design intent. Before each operand-targeted `optimize` (a row aimed at a named aberration), run
+`design-aberration-review`. Delivery is `promote_best`, after both reviews on that lens. With no human present you are
+the steer: act on each finding or decline it with a measured cost. A run hook's review hold is not a permission
+denial: run the review it names, then go on.
+
+**This stage is ordinary optimization.** optimize-loop's rules hold: compare only
 at rest, check clearance, look at the layout. Length and thickness are costs, as nominal is: a lens made less sensitive
 by growing longer or thicker is not a finished lens. The merit you inherit may hold neither (a wizard ceiling of
 1000 mm bounds nothing), so read it (`dump_merit_function`) and, before you free a thickness or an air gap, add what
-stage A would have held: a ceiling on each one you free (the brief's limit, else near its start value) and on the
+the form step would have held: a ceiling on each one you free (the brief's limit, else near its start value) and on the
 track (about the start lens's, unless the brief gives room). State the ceilings you set.
 
 **The as-built measure** is the brief's. The default: the share of builds that meet the as-built threshold at EVERY
@@ -51,7 +60,7 @@ sits at its travel limit counts as a failure.
    - **Thicknesses and air gaps, inside their ceilings,** to win back the nominal a ceiling cost at the edge of the
      field. Keep the refocus gap and any gap the brief fixes as they are.
    - **Glass, only when the brief allows it:** a higher index at a similar Abbe number gives the same power with
-     shallower curves. Re-read colour after a keep. It must earn its keep at the confirm like any other lever.
+     shallower curves. Make the change through `design-glass-matching`. Re-read colour after a keep. It must earn its keep at the confirm like any other lever.
    Do not set a radius by hand: pull it with a row and let the optimizer rebalance.
 5. **The worst field decides.** A build passes only when EVERY field passes, so a change that lowers the sensitivity
    by spending the edge field's nominal is a loss, however good the average looks.
@@ -62,8 +71,8 @@ sits at its travel limit counts as a failure.
      the tolerances need) or a thickness, a gap or the track is over its ceiling: win it back inside the bounds or revert.
      A lever is worth a yield read when the RSS falls by more than a control optimize (no lever) moves it and the
      worst field's nominal has not risen to pay for it. The RSS does not decide a keep.
-   - **Look before you pay for a yield read.** A candidate that goes to the confirm is a stage end: save it and run
-     `design-vision-review` with its seq, giving the start lens's track and thickest element in the design intent.
+   - **Look before you pay for a yield read.** A candidate that goes to the confirm is a checkpoint: save it and run
+     `design-vision-review` with its seq, giving the start lens's track, EFL and thickest element in the design intent.
      The review is advice and the readings decide, but answer each finding it records. If you act on one, screen
      again.
    - **Confirm with a paired gauge read** when the screened changes add up (or after about three rounds). Parent (the
@@ -105,8 +114,9 @@ sits at its travel limit counts as a failure.
 9. **Report.** The start lens and the final lens side by side: the push group, the yield, the P90,
    the nominal at every field, the track and the thickest element, each with the trials it rests on. Then each
    round: hotspot, cause, lever, the nominal at every field, the track, the paired gauge readings (the worst
-   field and its `d_yield`, `d_p90` with their SEs, and any field that lost) and decision (kept, rejected, screened
+   field and its `d_yield`, `d_p90` with their SEs, and any field that lost), the reviews run (kind and candidate
+   seq) and decision (kept, rejected, screened
    out, not confirmed). Name the hotspots left untried.
 
-If a glass-clock stop block arrives here, it is the stage-B budget: stage C runs with `OPTIVIBE_GLASS_CLOCK_MODE=off`.
-Say so to the user and ask them to set it; do not work around the hook.
+If a glass-clock stop block arrives here, it is the glass step's budget: this skill runs with
+`OPTIVIBE_GLASS_CLOCK_MODE=off`. Say so to the user and ask them to set it; do not work around the hook.

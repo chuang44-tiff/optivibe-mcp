@@ -8,7 +8,8 @@ CALL ORDER (every refusal before the engine is touched is pure):
      ``cap_s``, ``baseline``; ``criterion`` and every other mode's knob refuse.
   2. ``baseline`` is looked up in the gauge store (a Quick Yield id, an unknown or an expired id refuses).
   3. multi-configuration lens, the DLS back-gap preflight and (on a push) the existing ``_resolve_cb_group`` run
-     (``cb_group`` takes ``decenter_mm`` and/or ``tilt_deg``; ``cb_tilt`` and ``dls_cb_tilt`` stay refused).
+     (``cb_group`` takes ``decenter_mm`` and/or ``tilt_deg``; ``cb_tilt`` and ``dls_cb_tilt`` stay refused), then (with
+     ``airgap={surface, travel_mm}``) the native ``_resolve_airgap`` with its refusals verbatim.
   4. the inner sensitivity run (always wavefront / paraxial / the caller's budget, built fresh): the row source.
   5. ``_wfd_acquire.acquire_pack`` (T = 37, batch route; row gate; teardown proof) -> ``_wfd_gauge.evaluate`` ->
      the result store -> ``paired`` against the baseline.
@@ -33,7 +34,9 @@ MIN_TRIALS = 100
 MAX_TRIALS = 200000
 DEFAULT_CAP_S = 600.0             # acquisition budget (the spec's gate is 240 s per call; this is the hang guard)
 DEFAULT_COMPENSATOR = "dls"       # the judge's, not the tool's default
-ALLOWED = ("mode", "budget", "threshold", "compensator", "cb_group", "trials", "full", "cap_s", "baseline")
+ALLOWED = ("mode", "budget", "threshold", "compensator", "cb_group", "airgap", "trials", "full", "cap_s", "baseline")
+AIRGAP_KEYS = ("surface", "travel_mm", "nominal_lde", "minimum", "maximum", "n_at_min", "n_at_max", "n_trials_at_bound",
+               "n_at_bound_by_print_step", "trial_bounds_reason", "nominal_shift", "nominal_shift_reason", "nominal_criterion")
 CRITERION_NAME = "worst_field_rms_wavefront"
 BIAS_NOTE = ("own_drop was graded on the 10x start only (held out 2.05 % relative); the Zernike norm runs above the "
              "polychromatic RWCE on tilted states, so the gauge yield reads low")
@@ -145,7 +148,8 @@ def validate(params):
         if not isinstance(baseline, str):
             raise _refuse("baseline must be a gauge id string, got %s; nothing was opened" % type(baseline).__name__,
                           "gauge_param", "baseline_invalid")
-    return {"budget": budget, "threshold": float(thr), "compensator": comp, "cb_group_raw": raw, "trials": _trials(params),
+    return {"budget": budget, "threshold": float(thr), "compensator": comp, "cb_group_raw": raw,
+            "airgap_raw": dict.get(params, "airgap"), "trials": _trials(params),
             "full": tr._bool_param(params, "full", False), "cap_s": cap_s, "cap_source": cap_source, "baseline": baseline}
 
 
@@ -190,6 +194,15 @@ def lookup_baseline(baseline):
 # --------------------------------------------------------------------------- #
 # the pure pieces of the envelope
 # --------------------------------------------------------------------------- #
+def airgap_summary(block):
+    """``run_summary.airgap``: native's key set from the gauge's values, plus ``focus_sin`` and ``nominal_shift_unbounded``."""
+    out = {k: block[k] for k in AIRGAP_KEYS if k != "nominal_criterion"}
+    out["nominal_criterion"] = block["nominal_compensated"]
+    out["focus_sin"] = block["focus_sin"]
+    out["nominal_shift_unbounded"] = block["nominal_shift_unbounded"]     # the raw X = 0 gap move; nominal_shift is clipped to +-travel
+    return out
+
+
 def cb_group_summary(spec, res, pack, restored, full):
     """``run_summary.cb_group`` in MC's own key set, from the gauge's clip counts (the gauge authors no CPAR rows)."""
     g = _g()
@@ -204,7 +217,7 @@ def cb_group_summary(spec, res, pack, restored, full):
         axes.append({"par": par, "axis": axis, "units": units, "range": r, "minimum": None, "maximum": None,
                      "saturated": bool(a["n_at_min"] > 0 and a["n_at_max"] > 0),
                      "n_at_min": a["n_at_min"], "n_at_max": a["n_at_max"]})
-    ab = list(res["at_bound"])
+    ab = list(res.get("push_flags", res["at_bound"]))     # the push's own flags: native counts the CPAR lines whatever the gap does
     out = {"group": spec["group"], "decenter_mm": spec["decenter_mm"], "tilt_deg": spec["tilt_deg"],
            "effective_decenter_mm": eff.get(2), "effective_tilt_deg": eff.get(4), "axes": axes,
            "saturated": any(a["saturated"] for a in axes), "n_trials_at_bound": int(sum(1 for f in ab if f)),
@@ -222,6 +235,9 @@ def run_summary(sens_rs, cfg, res, wall_s, spec, pack, restored):
         g = _g()
         rule = tr._cb_group_rule_id(rule, spec, {par: float(pack["limits"][g.COMP_LIMIT[g.PAR_LABEL[par]]])
                                                  for par in (2, 4) if par in spec["pars"]})
+    gap = res.get("airgap")
+    if gap is not None and rule is not None:
+        rule = tr._airgap_rule_id(rule, gap["surface"], gap["travel_mm"])
     out = {"criterion": CRITERION_NAME, "criterion_units": "waves", "compensator": cfg["compensator"], "compensators": [],
            "cycle_cap": None, "sampling": sens_rs.get("sampling"), "field_mode": sens_rs.get("field_mode"),
            "budget_rule_id": rule, "budget_digest": sens_rs.get("budget_digest"), "n_budget_rows": sens_rs.get("n_budget_rows"),
@@ -230,6 +246,8 @@ def run_summary(sens_rs, cfg, res, wall_s, spec, pack, restored):
     out["cap_s"], out["cap_source"] = cfg["cap_s"], cfg["cap_source"]
     if spec is not None:
         out["cb_group"] = cb_group_summary(spec, res, pack, restored, cfg["full"])
+    if gap is not None:
+        out["airgap"] = airgap_summary(gap)
     return out
 
 
@@ -245,12 +263,17 @@ def gauge_block(res, pack, acq, sens_wall_s, timings):
     return block
 
 
-def compensation_note(objective):
-    return ("The reported criterion (worst-field RMS wavefront, waves) is a LINEAR MODEL of the judge's run: per-field "
+def compensation_note(objective, airgap=False):
+    note = ("The reported criterion (worst-field RMS wavefront, waves) is a LINEAR MODEL of the judge's run: per-field "
             "Zernike vectors read once at +-each tolerance row, the back-focus gap and the group push (decenter and/or tilt) solved per draw by %s "
             "minimisation, a push at its limit failing. It screens candidates in the loop; native Monte Carlo is the "
             "judge, and the gauge reads low where the Zernike norm runs above the polychromatic RWCE (see "
             "run_summary.gauge.composition)." % ("worst-field" if objective == "worst_field" else "composite"))
+    if airgap:
+        note += (" The air gap is one more solved column: how much it adds beyond refocus is run_summary.airgap.focus_sin (near 0 "
+                 "means little, resting on the model's least accurate direction); a trial at the gap's limit fails, and the "
+                 "gap's re-optimised nominal is reported in run_summary.airgap.")
+    return note
 
 
 def build_envelope(sens_env, cfg, res, pack, acq, spec, wall_s, timings, paired_block, sens_wall_s):
@@ -262,7 +285,7 @@ def build_envelope(sens_env, cfg, res, pack, acq, spec, wall_s, timings, paired_
     out = {"ok": True, "tool": TOOL, "mode": MODE, "criterion": CRITERION_NAME, "criterion_units": "waves",
            "compensation": "model_worst_field" if objective == "worst_field" else "model_composite",
            "compensator_participates": True, "criterion_includes_back_focus_refocus": True,
-           "compensation_note": compensation_note(objective),
+           "compensation_note": compensation_note(objective, res.get("airgap") is not None),
            "nominal_criterion": res["nominal_criterion"], "state_mutated": (not restored) or sens_env.get("state_mutated") is True, "warnings": warnings,
            "report_path": None}
     for key in CARRIED:
@@ -278,7 +301,14 @@ def build_envelope(sens_env, cfg, res, pack, acq, spec, wall_s, timings, paired_
     out["seed_supported"] = False
     out["seed"] = None  # the gauge takes no seed; key present for parity with tolerance (r2)
     out["monte_carlo"] = res["monte_carlo"]
-    out["yield"] = tr._mc_yield_block(list(res["values"]), cfg["compensator"], list(res["at_bound"]), cfg["threshold"], CRITERION_NAME)
+    if res.get("gap_flags") is not None:
+        out["yield"] = tr._mc_yield_block(list(res["values"]), cfg["compensator"], list(res["push_flags"]), cfg["threshold"],
+                                          CRITERION_NAME, airgap=True, airgap_at_bound=list(res["gap_flags"]))
+    else:
+        out["yield"] = tr._mc_yield_block(list(res["values"]), cfg["compensator"], list(res["at_bound"]), cfg["threshold"], CRITERION_NAME)
+    n_far = (res.get("yield_stats") or {}).get("n_failed_far_past_bound") or 0
+    if n_far > 0 and isinstance(out["yield"], dict):      # only when it fires: every other envelope stays byte-identical
+        out["yield"]["n_failed_far_past_bound"] = int(n_far)
     if cfg["full"]:
         out["per_trial"] = list(res["per_trial"])
     out["per_field"] = res["per_field"]
@@ -333,6 +363,9 @@ def _run(session, params):
         spec = tr._resolve_cb_group({"cb_group": cfg["cb_group_raw"]}, "dls_cb_group", "monte_carlo", cfg["budget"], system, True)
         push = {"group": spec["group"], "a": spec["a"], "b": spec["b"], "decenter_mm": spec["decenter_mm"],
                 "pars": dict(spec["pars"])}
+    gap = None
+    if cfg["airgap_raw"] is not None:
+        gap = tr._resolve_airgap({"airgap": cfg["airgap_raw"]}, cfg["compensator"], "monte_carlo", cfg["budget"], system, spec)
     # the row source: always wavefront / paraxial, built fresh (never the caller's dict)
     t1 = _CLOCK()
     sens = tr.tolerance(session, {"mode": "sensitivity", "budget": cfg["budget"], "criterion": "wavefront",
@@ -350,7 +383,7 @@ def _run(session, params):
                                   "before acquiring", mode=MODE, state_mutated=True, warnings=sens.get("warnings") or [],
                                   recovery=sens.get("recovery") or MUTATED_REMEDY)
     t2 = _CLOCK()
-    pack = _acq().acquire_pack(session, sens, push=push, cap_s=cfg["cap_s"], budget=cfg["budget"])
+    pack = _acq().acquire_pack(session, sens, push=push, cap_s=cfg["cap_s"], budget=cfg["budget"], airgap=gap)
     if g.is_refusal(pack):
         return _from_refusal(pack, {"inner_sensitivity_s": round(sens_wall, 3)})
     acq = (pack.get("canaries") or {}).get("acquire") or {}

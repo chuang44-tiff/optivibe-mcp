@@ -13,7 +13,11 @@ Pack (``wfd_pack v1``, amended; only what the core reads is validated, extra met
   ``columns {focus {h, z_lo, z_hi}, push_x? {r, z_lo, z_hi}, push_y?, tilt_x? {r, ...}, tilt_y?}`` (the pre-amendment
   top-level ``refocus`` is read as ``columns.focus``; any other column name refuses ``gauge_input``; ``COMP_LABELS`` is the
   one table), ``limits {focus: [lo, hi], push: r, tilt: r}`` (``evaluate`` only; ``push`` is read for the push labels and
-  ``tilt`` for the tilt labels, each present when its columns are).
+  ``tilt`` for the tilt labels, ``airgap`` for the gap column, each present when its columns are).
+  An air-gap call adds ``columns.airgap {r, z_lo, z_hi, nonlinearity}`` (the gap carrier at nominal -/+ r), ``limits.airgap = r``,
+  ``airgap {surface, travel_mm, nominal_lde, carrier}`` and per row ``gap_move`` (+1 when the row's own thickness cell is the gap
+  carrier, -1 when its adjust cell is; absent = 0). The gap's bound is judged on the ABSOLUTE offset ``e = d + X @ gap_move``
+  (the native rule); ``result["push_flags"]`` / ``result["gap_flags"]`` are the two flag sets whose OR is ``result["at_bound"]``.
   Row arrays are ``[F][W][T]`` lists (``null`` on an absent side). Fold rows carry ``native`` readings (criterion in
   waves at lo / hi); their quadratic is built here (``fold_rms2``).
 
@@ -56,6 +60,9 @@ NEG_EPS = 1e-12                          # total RMS^2 below -NEG_EPS waves^2 is
 FOLD_WARN, FOLD_REFUSE = 0.05, 0.10
 DELTA0_WARN, DELTA0_REFUSE = 0.003, 0.05
 DELTA0_FLOOR_RMS2 = 2e-4                 # waves^2; a composite gap this small is admitted at any rel
+DELTA0_THRESHOLD_FRAC = 0.1              # evaluate refuses an admitted |delta0_rms2| above this share of threshold^2 (item 1)
+# the way-forward both gauge_composite_off refusals end with (one string so the two cannot drift)
+SENSITIVITY_WAY_FORWARD = "this lens's nominal is outside the gauge's model: use mode=\"sensitivity\" for its nominal reading."
 MAX_TRIALS = 200000
 N_SIGMA = 2.0
 COMPOSITION = "own_drop"
@@ -65,9 +72,16 @@ BIAS_NOTE = ("own_drop was graded on the 10x start only (held-out error 2.05 % r
 Z95 = 1.959963984540054
 PUSH_LABELS = ("push_x", "push_y")
 TILT_LABELS = ("tilt_x", "tilt_y")
-COMP_LABELS = ("focus",) + PUSH_LABELS + TILT_LABELS      # the one table of compensator columns, in pack order
-COMP_LIMIT = {"focus": "focus", "push_x": "push", "push_y": "push", "tilt_x": "tilt", "tilt_y": "tilt"}   # label -> limits key
-FAIL_LABELS = PUSH_LABELS + TILT_LABELS                  # a draw at a push or tilt bound fails; a focus bound does not
+AIRGAP_LABEL = "airgap"
+COMP_LABELS = ("focus",) + PUSH_LABELS + TILT_LABELS + (AIRGAP_LABEL,)      # the one table of compensator columns, in pack order
+COMP_LIMIT = {"focus": "focus", "push_x": "push", "push_y": "push", "tilt_x": "tilt", "tilt_y": "tilt",
+              AIRGAP_LABEL: "airgap"}                    # label -> limits key
+PUSH_FAIL_LABELS = PUSH_LABELS + TILT_LABELS             # the labels of the push flag set
+FAIL_LABELS = PUSH_FAIL_LABELS + (AIRGAP_LABEL,)         # a draw at a push, tilt or gap bound fails; a focus bound does not
+FAR_PAST = 2.0                                           # a fail-labelled compensator whose unclipped offset is this many of its own bounds out fails its draw
+                                                         # even when the draw's solve has not converged (owner D1: "Fail them")
+AIRGAP_NEAR_FOCUS = 0.05                                 # sin of the gap-focus angle below which the gap adds < 5 % beyond refocus
+AIRGAP_NONLINEAR = 0.05                                  # the gap column's nonlinearity above which the model warns
 PAR_LABEL = {1: "push_x", 2: "push_y", 3: "tilt_x", 4: "tilt_y"}   # coordinate-break Par# -> column label
 FAMILY_INPUT, FAMILY_PARAM, FAMILY_SCOPE = "gauge_input", "gauge_param", "gauge_scope"
 FAMILY_FOLD, FAMILY_SYM, FAMILY_COMPOSITE = "gauge_fold_too_large", "gauge_not_symmetric", "gauge_composite_off"
@@ -332,6 +346,7 @@ def _load_pack(doc, expect_lens_sha):
     p.bfl0 = float(doc["bfl0"]) if _fin(doc.get("bfl0")) else 0.0
     p.bfl_lo = np.array([float(r["bfl_lo"]) if _fin(r.get("bfl_lo")) else np.nan for r in rows])
     p.bfl_hi = np.array([float(r["bfl_hi"]) if _fin(r.get("bfl_hi")) else np.nan for r in rows])
+    p.gap_move = np.array([float(r["gap_move"]) if _fin(r.get("gap_move")) else 0.0 for r in rows])
     cols = dict(doc.get("columns") or {})
     if "focus" not in cols and isinstance(doc.get("refocus"), dict):
         cols["focus"] = doc["refocus"]
@@ -512,7 +527,11 @@ def composite(pack, X, Z_fn):
 
 def delta0(pack, composite_rms2_nominal):
     """The nominal match rule: ``(delta0_rms2 | None, verdict)``; verdict 'ok' (<= 0.3 %), 'offset' (<= 5 %, or any
-    relative gap whose absolute gap ``|nat^2 - comp^2|`` is <= ``DELTA0_FLOOR_RMS2`` waves^2) or a refusal (both over)."""
+    relative gap whose absolute gap ``|nat^2 - comp^2|`` is <= ``DELTA0_FLOOR_RMS2`` waves^2) or a refusal (both over).
+
+    ``composite_rms2_nominal`` is the RAW (unclamped, possibly negative) nominal composite RMS^2: the relative gap takes
+    its square root clamped at 0, the absolute gap and the returned offset use the raw value (item 2). An
+    admitted offset is later judged by ``evaluate`` against ``DELTA0_THRESHOLD_FRAC`` of threshold^2."""
     nat = pack.nominal
     if nat <= 0:
         return None, refuse(FAMILY_COMPOSITE, "the native nominal criterion is zero")
@@ -523,8 +542,8 @@ def delta0(pack, composite_rms2_nominal):
     if rel <= DELTA0_REFUSE or gap <= DELTA0_FLOOR_RMS2:
         return nat * nat - composite_rms2_nominal, "offset"
     return None, refuse(FAMILY_COMPOSITE, "the gauge composite differs from the native nominal by %.1f %% (> %.0f %%) and "
-                        "by %.2e waves^2 (> the %.0e waves^2 floor); this lens's nominal is outside the gauge's model: use "
-                        "mode=\"sensitivity\" for its nominal reading." % (100 * rel, 100 * DELTA0_REFUSE, gap, DELTA0_FLOOR_RMS2))
+                        "by %.2e waves^2 (> the %.0e waves^2 floor); %s"
+                        % (100 * rel, 100 * DELTA0_REFUSE, gap, DELTA0_FLOOR_RMS2, SENSITIVITY_WAY_FORWARD))
 
 
 def folded_share(pack):
@@ -633,6 +652,21 @@ def undetermined(primal, gap, clipped, threshold):
     return over & (straddle | np.asarray(clipped, bool))
 
 
+def far_past_fail_bound(raw, limits, fail_cols, gap_col=None, gap_shift=None):
+    """(n,) bool: a draw with ANY fail-labelled compensator (``fail_cols``: push, tilt, gap; never focus) whose UNCLIPPED offset
+    is beyond its bound by at least the bound's own magnitude (``e >= FAR_PAST * hi`` or ``e <= FAR_PAST * lo``). ``raw`` is the
+    solve's own ``d`` (n, p); the gap column is judged on its absolute offset ``d + gap_shift`` (``clip_comp_offset``'s rule).
+    Owner D1: such a draw fails even when unconverged, so it is not undetermined."""
+    lim = np.asarray(limits, float)
+    e = np.array(raw, float)
+    if gap_col is not None:
+        e[:, gap_col] = e[:, gap_col] + gap_shift
+    out = np.zeros(e.shape[0], bool)
+    for i in fail_cols:
+        out |= (e[:, i] >= FAR_PAST * lim[i, 1]) | (e[:, i] <= FAR_PAST * lim[i, 0])
+    return out
+
+
 def clip_comp(d, limits):
     """``(d_clipped, at_min, at_max)``; ``limits`` is (p, 2) of (lo, hi). A DOF is at a bound when
     ``d >= hi (1 - SAT_REL)`` / ``d <= lo (1 - SAT_REL)`` (the ``cpar_trial_bounds`` rule); the value is clipped."""
@@ -641,6 +675,31 @@ def clip_comp(d, limits):
     at_max = d >= hi * (1.0 - SAT_REL)
     at_min = d <= lo * (1.0 - SAT_REL)
     return np.clip(d, lo, hi), at_min, at_max
+
+
+def clip_comp_offset(d, limits, col, shift):
+    """``clip_comp`` with column ``col`` judged on the ABSOLUTE offset ``e = d[:, col] + shift`` (the native air-gap rule: a
+    thickness row on or adjusting the gap has already moved it by ``shift``); the other columns are ``clip_comp``'s. The returned
+    column is ``clip(e) - shift``, the compensator's own move. ``col`` None is ``clip_comp``."""
+    if col is None:
+        return clip_comp(d, limits)
+    e = np.array(d, float)
+    e[:, col] = e[:, col] + shift
+    dc, at_min, at_max = clip_comp(e, limits)
+    dc[:, col] = dc[:, col] - shift
+    return dc, at_min, at_max
+
+
+def column_sin(pack, i, j):
+    """The sine of the angle between compensator columns ``i`` and ``j`` in the field-summed G metric (sum over fields of
+    ``u_f . G . v_f``); 0.0 when either column is zero."""
+    Cf = pack.C.reshape(pack.F, -1, pack.C.shape[-1])
+    u, v = Cf[..., i], Cf[..., j]
+    uv, uu, vv = (float(np.einsum("fi,ij,fj->", x, pack.G, y)) for x, y in ((u, v), (u, u), (v, v)))
+    if not (uu > 0 and vv > 0):
+        return 0.0
+    cos = uv / math.sqrt(uu * vv)
+    return math.sqrt(max(0.0, 1.0 - cos * cos))
 
 
 # --------------------------------------------------------------------------- criteria and statistics
@@ -720,7 +779,11 @@ def _gauge_id(pack, seed, n, threshold, order, objective):
 
 def evaluate(pack, *, threshold, n=10000, order=None, objective=REFOCUS_OBJECTIVE, full=False):
     """The in-loop gauge: draws, vectors, the per-draw compensator solve, clip and fail, then the statistics of the
-    judge's per-trial value ``max_f sqrt(rms2_f(d) + fold)``. Never raises."""
+    judge's per-trial value ``max_f sqrt(rms2_f(d) + fold)``. Never raises.
+
+    Refuses ``gauge_composite_off`` when the pack's admitted nominal offset ``|delta0_rms2|`` is over
+    ``DELTA0_THRESHOLD_FRAC`` (10 %) of threshold^2 (the offset is not part of the per-trial value, so a big one would be
+    judged against a threshold it does not belong to); the way-forward is ``mode="sensitivity"``."""
     try:
         return _evaluate(pack, threshold, n, MODEL_ORDER if order is None else order, objective, full)
     except Exception as exc:
@@ -738,6 +801,11 @@ def _evaluate(pack, threshold, n, order, objective, full):
         return refuse(FAMILY_PARAM, "order must be 1 or 2")
     if objective not in OBJECTIVES:
         return refuse(FAMILY_PARAM, "unknown refocus objective %r" % (objective,))
+    d0 = (pack.doc.get("composite") or {}).get("delta0_rms2")
+    if _fin(d0) and abs(float(d0)) > DELTA0_THRESHOLD_FRAC * threshold ** 2:
+        return refuse(FAMILY_COMPOSITE, "the pack's nominal offset |delta0| = %.2e waves^2 is over %.0f %% of threshold^2 "
+                      "(%.2e waves^2), so the composite is not judged against this threshold; %s"
+                      % (abs(float(d0)), 100 * DELTA0_THRESHOLD_FRAC, threshold ** 2, SENSITIVITY_WAY_FORWARD))
     fs = folded_share(pack)
     warnings = []
     if fs["share"] > FOLD_REFUSE:
@@ -760,9 +828,15 @@ def _evaluate(pack, threshold, n, order, objective, full):
     d, gap = sol
     if not np.isfinite(d).all() or not np.isfinite(gap).all():
         return refuse(FAMILY_SOLVE, "the compensator solve returned a non-finite value")
-    dc, at_min, at_max = clip_comp(d, lim)
+    gi = pack.comp_labels.index(AIRGAP_LABEL) if AIRGAP_LABEL in pack.comp_labels else None
+    gm = None if gi is None else X @ pack.gap_move           # the gap carrier's own move by the rows (the absolute-offset rule)
+    dc, at_min, at_max = clip_comp_offset(d, lim, gi, gm)
     q = a + 2.0 * np.einsum("nfp,np->nf", b, dc) + np.einsum("np,fpq,nq->nf", dc, A, dc) + fold[:, None]
-    und = undetermined(q.max(axis=1), gap, any_clipped(at_min, at_max), threshold)
+    fail_cols = [i for i, lab in enumerate(pack.comp_labels) if lab in FAIL_LABELS]      # the push, tilt and gap labels: focus is not one
+    far_past = far_past_fail_bound(d, lim, fail_cols, gi, gm)
+    und_raw = undetermined(q.max(axis=1), gap, any_clipped(at_min, at_max), threshold)
+    und = und_raw & ~far_past      # D1: an unconverged draw far past a fail bound keeps its clipped value and its at-bound flag, so it fails
+    n_far_past_failed = int((und_raw & far_past).sum())
     n_unconverged = int((gap > GAP_TOL).sum())
     if und.any():
         return refuse(FAMILY_SOLVE, "%d of %d draws are over the duality-gap tolerance %.0e after %d iterations and their "
@@ -775,8 +849,14 @@ def _evaluate(pack, threshold, n, order, objective, full):
     n_clamped = int(((q < 0) & (q >= -NEG_EPS)).sum())
     rms_f = np.sqrt(np.maximum(q, 0.0))
     worst = rms_f.max(axis=1)
-    push_cols = [i for i, lab in enumerate(pack.comp_labels) if lab in FAIL_LABELS]
-    at_bound = ((at_min | at_max)[:, push_cols].any(axis=1) if push_cols else np.zeros(n, bool))
+    push_cols = [i for i, lab in enumerate(pack.comp_labels) if lab in PUSH_FAIL_LABELS]
+    push_b = ((at_min | at_max)[:, push_cols].any(axis=1) if push_cols else np.zeros(n, bool))
+    at_bound = ((at_min | at_max)[:, fail_cols].any(axis=1) if fail_cols else np.zeros(n, bool))      # = push_b OR the gap's flags
+    ag = None
+    if gi is not None:
+        ag = _airgap_block(pack, objective, lim, gi, d, gm, at_min, at_max, warnings)
+        if is_refusal(ag):
+            return ag
     vals, ab = [float(v) for v in worst], [bool(x) for x in at_bound]
     crit = criteria(worst, at_bound, threshold=threshold)
     st = crit["stats"]
@@ -791,7 +871,8 @@ def _evaluate(pack, threshold, n, order, objective, full):
     res = {"ok": True, "nominal_criterion": nom,
            "monte_carlo": {"mean": crit["mean"], "std_dev": crit["std"], "best": crit["best"], "worst": crit["worst"],
                            "cumulative_probability": crit["cumulative_probability"]},
-           "yield_stats": _pick._clean({k: st[k] for k in ("n_trials", "n_pass", "yield", "n_at_bound", "p90")}),
+           "yield_stats": dict(_pick._clean({k: st[k] for k in ("n_trials", "n_pass", "yield", "n_at_bound", "p90")}),
+                               n_failed_far_past_bound=n_far_past_failed),
            "per_field": per_field(rms_f, at_bound, pack.fields, threshold),
            "compensator_statistics": comp_stats, "axes": axes, "values": vals, "at_bound": ab,
            "gauge": {"role": "screen", "id": gid, "order": order, "refocus_objective": objective, "seed": SEED,
@@ -810,7 +891,95 @@ def _evaluate(pack, threshold, n, order, objective, full):
         res["per_trial"], res["per_trial_at_bound"] = vals, ab
     if isinstance(pack.doc.get("push"), dict):   # a refocus-only pack keeps its block byte-identical
         res["gauge"]["push_group"] = pack.doc["push"].get("group")
+    if ag is not None:                           # a call without a gap carries none of these keys
+        res["gauge"]["airgap_surface"] = ag["block"]["surface"]
+        res["gauge"]["nominal_compensated"] = ag["block"]["nominal_compensated"]
+        res["airgap"] = ag["block"]
+        res["push_flags"] = [bool(x) for x in push_b]
+        res["gap_flags"] = [bool(x) for x in ag["flags"]]
     return res
+
+
+def _pinned_nominal(a0, b0, A0, d0, lim, gi, t, objective, weights):
+    """The X = 0 compensator vector with the gap held at its clipped shift ``e = clip(d0[gi], -t, t)`` (native's bounded DLS): the
+    other columns are re-solved on the quadratic with the gap folded in (``a' = a + 2 b_g e + A_gg e^2``, ``b' = b_o + A_og e``,
+    ``A' = A_oo``) by ``solve_comp`` (same objective and weights), then the draws' clip rule is applied to them. A re-solve that is
+    over the duality-gap tolerance is used anyway (``nominal_shift_reason`` speaks for the free solve only). Or a refusal."""
+    e = float(np.clip(d0[0, gi], -t, t))
+    o = [i for i in range(d0.shape[1]) if i != gi]
+    dn = np.array(d0, float)
+    dn[0, gi] = e
+    if o:
+        a1 = a0 + 2.0 * b0[..., gi] * e + A0[:, gi, gi] * e * e
+        b1 = b0[..., o] + (A0[:, o, gi] * e)[None]
+        A1 = A0[:, o][:, :, o]
+        sol = solve_comp(a1, b1, A1, objective, weights=weights, tol=GAP_TOL, max_iter=MAX_ITER)
+        if is_refusal(sol):
+            return sol
+        d1, g1 = sol
+        if not (np.isfinite(d1).all() and np.isfinite(g1).all()):
+            return refuse(FAMILY_SOLVE, "the pinned nominal re-optimisation returned a non-finite value")
+        dn[0, o] = d1[0]
+    dc, _mn, _mx = clip_comp_offset(dn, lim, gi, np.zeros(1))
+    return dc
+
+
+def _airgap_block(pack, objective, lim, gi, d, gm, at_min, at_max, warnings):
+    """The gap's own report: ``{"flags": (n,) bool, "block": {...}}`` or a refusal; appends its warnings.
+
+    ``block`` is the gauge-side ``run_summary.airgap``: the clipped absolute offsets' extrema, the counts, the nominal
+    re-optimisation (the X = 0 draw solved once: the pack's z0, no fold, the draws' own objective and weights, the nominal
+    criterion's convention). ``nominal_compensated`` is the free solve's value when its gap move is inside +-travel; otherwise the gap
+    is held at the clipped ``nominal_shift`` and the OTHER columns are re-solved (``_pinned_nominal``), so it matches the bounded
+    ``nominal_shift``. ``nominal_shift_unbounded`` is the free solve's raw gap move. ``focus_sin`` and the column's nonlinearity. ``warnings`` takes the three served warnings."""
+    t = float(lim[gi][1])
+    a0, b0, A0 = field_quad(pack, pack.z0[None], pack.C)
+    sol = solve_comp(a0, b0, A0, objective, weights=pack.field_w, tol=GAP_TOL, max_iter=MAX_ITER)
+    if is_refusal(sol):
+        return sol
+    d0, gap0 = sol
+    if not (np.isfinite(d0).all() and np.isfinite(gap0).all()):
+        return refuse(FAMILY_SOLVE, "the nominal re-optimisation returned a non-finite value")
+    dn = d0
+    if abs(float(d0[0, gi])) > t:      # the free solve wants the gap past its travel: hold the gap at the bound, re-solve the rest
+        dn = _pinned_nominal(a0, b0, A0, d0, lim, gi, t, objective, pack.field_w)
+        if is_refusal(dn):
+            return dn
+    q0 = a0 + 2.0 * np.einsum("nfp,np->nf", b0, dn) + np.einsum("np,fpq,nq->nf", dn, A0, dn)
+    unconverged = bool(gap0[0] > GAP_TOL)      # the X = 0 draw's duality gap: over tolerance, its move is not a minimax answer
+    shift_raw = None if unconverged else float(d0[0, gi])
+    shift = None if shift_raw is None else float(np.clip(shift_raw, -t, t))      # native's meaning: its DLS is bounded (owner D2)
+    e = np.clip(d[:, gi] + gm, -t, t)
+    flags = at_min[:, gi] | at_max[:, gi]
+    fi = pack.comp_labels.index("focus") if "focus" in pack.comp_labels else None
+    fsin = None if fi is None else column_sin(pack, gi, fi)
+    nonlin = ((pack.doc.get("columns") or {}).get(AIRGAP_LABEL) or {}).get("nonlinearity")
+    ag = pack.doc.get("airgap") or {}
+    nominal_lde = ag.get("nominal_lde")
+    if shift is not None and abs(shift) > t / 2.0:
+        warnings.append(
+            f"airgap_nominal_shift: the DLS moved the gap's nominal by {shift:+.6g} (travel +-{t:g}); more than "
+            "half the travel went to the nominal, so a trial at the limit fails and few trials can pass; the numbers are "
+            "for the lens with the gap compensator, not for the shipped lens"
+            + ("" if shift_raw == shift else f" (the unbounded solve moved it by {shift_raw:+.6g})"))
+    if fsin is not None and fsin < AIRGAP_NEAR_FOCUS:
+        warnings.append(
+            f"airgap_near_focus: the gap column is within {fsin:.3g} (sine of the angle) of the focus column, so what the gap "
+            f"adds once refocus has taken its share is under {100 * AIRGAP_NEAR_FOCUS:g} % of its column; its gain rests on the "
+            "model's least accurate direction")
+    if _fin(nonlin) and nonlin > AIRGAP_NONLINEAR:
+        warnings.append(
+            f"airgap_column_nonlinear: the gap column's even part is {100 * nonlin:.3g} % of its odd part at +-{t:g} "
+            f"(> {100 * AIRGAP_NONLINEAR:g} %); a linear model of the gap is less reliable")
+    block = {"surface": ag.get("surface"), "travel_mm": t, "nominal_lde": nominal_lde,
+             "minimum": None if not _fin(nominal_lde) else float(nominal_lde) + float(e.min()),
+             "maximum": None if not _fin(nominal_lde) else float(nominal_lde) + float(e.max()),
+             "n_at_min": int(at_min[:, gi].sum()), "n_at_max": int(at_max[:, gi].sum()), "n_trials_at_bound": int(flags.sum()),
+             "n_at_bound_by_print_step": 0, "trial_bounds_reason": None,
+             "nominal_shift": shift, "nominal_shift_unbounded": shift_raw, "nominal_shift_reason": "unconverged" if unconverged else None,
+             "nominal_compensated": float(math.sqrt(max(float(q0.max()), 0.0))),
+             "focus_sin": fsin, "nonlinearity": float(nonlin) if _fin(nonlin) else None}
+    return {"flags": flags, "block": block}
 
 
 # --------------------------------------------------------------------------- the result store (3.8)
@@ -875,7 +1044,8 @@ def _compensators_differ(ga, gb):
     """True when the solved compensator sets (label, lo, hi) differ, or either side does not carry them (a missing set
     never pairs, like a None topology)."""
     ca, cb = ga.get("compensators"), gb.get("compensators")
-    return ca is None or cb is None or ca != cb or ga.get("push_group") != gb.get("push_group")
+    return (ca is None or cb is None or ca != cb or ga.get("push_group") != gb.get("push_group")
+            or ga.get("airgap_surface") != gb.get("airgap_surface"))
 
 
 def _mismatch(ra, rb):

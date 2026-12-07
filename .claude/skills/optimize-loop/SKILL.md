@@ -16,17 +16,36 @@ starting form, which is why Step 1 checkpoints it. A Hammer run is the exception
 checkpoints first and attempts a best-restore if it comes out worse.
 
 The loop does not run start-to-finish unattended. Step 4 is a **midpoint pause**: you
-save a candidate, optionally ask for a look at its layout figure, and put what comes
+save a candidate, ask for a look at its layout figure (required; see Required reviews), and put what comes
 back to the user as suggestions before going further. When no human is there to steer
 (a headless run, or the user said to proceed without them), you are the steer. A design can meet every number
 you gave it and still be the wrong shape, and a merit function cannot see a defect
 nobody wrote a target for.
 
+## Required reviews
+
+Running the two reviews is required; what they say is advice, and the readings decide. A checkpoint is a saved
+candidate you build on: the first one, the end of each walk-in stage, the lens after a large move (stop moved,
+element added or removed, glass changed), and any candidate going to a yield read. Save it with render on, the
+default: `save_candidate(design_name=..., label=...)` writes the layout PNG the vision review reads.
+`render=False` is only for recording a judgment. With no human present you are the steer: do not wait, act on each
+finding or decline it with a measured cost.
+
+| When | Run |
+|---|---|
+| Before each operand-targeted `optimize`: one that adds or re-targets a row aimed at a named aberration (SPHA, ASTI, LACL, ...), not a weight step on the field rows. And before you name a limiting aberration | `design-aberration-review` on the current lens, saved |
+| At every checkpoint (above) | `check_clearance`, then `design-vision-review` with that candidate's seq |
+| Before `promote_best` | both, on the lens you promote |
+
+Answer every finding before the next move. A review held back until the lens is chosen comes too late to change it.
+Each stage-log entry names the reviews run (kind and candidate seq) or says none.
+
 ## When to Use
 
 - User says "optimize this", "improve the design", "hit the spec"
 - After loading a starting point and deciding what to free and what to target
-- NOT for: a broad global search from scratch (ask for a Hammer run explicitly)
+- NOT for: tolerancing (use `design-tolerance-desensitize`), or a broad global search from scratch (ask for a
+  Hammer run explicitly)
 
 **Do not run Hammer unless the user asked for it.** `algorithm: "Hammer"` is a
 global search: it is slow, it is not what "optimize this" means, and it can land
@@ -37,6 +56,10 @@ gate, not a preference.
 ## Workflow
 
 ### Step 1: Checkpoint the starting point
+
+When there is no brief, or it leaves a dimension without a number (track, thickness, working distance, and where
+each is measured), tell the user a brief filled in from the brief template (`demos/BRIEF-TEMPLATE.md`) gives the
+best result, then ask for those numbers or state the ones you assume.
 
 Before optimizing, `save_snapshot` (or `save_candidate`) the START form. There is no
 reliable in-session undo across an optimization run, and `optimize` also auto-captures
@@ -74,8 +97,8 @@ seed: four STRH field rows took 14-30+ min a call and crashed the PC; per-field 
 2. Increments you set yourself: every hard spec's terms stay in the merit throughout; move the weights, the
    packaging bounds and, when the diagnosis says so, the cause one step at a time. Save
    every increment as a candidate, even if later moves fail, so the series is visible in the candidates folder;
-   each is a checkpoint, not permission to design a different lens. When you start optimizing for performance, run
-   `design-aberration-review` first (an advisor, not a per-stage gate).
+   each is a saved candidate, not permission to design a different lens. When you start optimizing for performance, run
+   `design-aberration-review` first (Required reviews).
 3. The stated spec: from the last increment, move the hard spec the rest of the way.
 The plan is yours to revise along the way: after each stage re-read every spec item and re-rank what is left --
 a spec that came free, one that got harder, a better order. Say what changed and why.
@@ -105,7 +128,7 @@ curvature and astigmatism; the levers are air spacings and power balance. A forc
 edge worse. Before you name a limiting aberration or launch an operand-targeted `optimize`, run
 `design-aberration-review`: it shows how the aberrations are balanced, so you do not chase one operand. Glass comes
 last: build the form and correct the third-order aberrations first. When the lens is at rest ("Rest takes budget")
-and secondary colour or field curvature is what remains, run `design-glass-matching` on the unchanged merit. When it
+and secondary colour or field curvature is what remains, run `design-glass-matching` on the unchanged merit. Every glass change goes through `design-glass-matching` (a new element's first glass in a topology scan excepted). When it
 hands the form back, take it up here for one attempt within the brief, then return to glass and judge again.
 When the edge field stalls and colour is suspected, `save_candidate` and dispatch `colour-reader` (by type) with that seq and `artifact_sha256` and the exact arguments of its three calls (it guesses none), no lens-changing call until it replies; open the data file the reply names (`data_path`) and compare one number.
 Hold at most 2 colour rows (`AXCL`, `LACL`) in the merit, written as limits at the value already reached, never as targets with rising weights.
@@ -129,7 +152,7 @@ Aiming at colour is the glass step's job, and only when the reader says colour i
    its geometry spec intact. Never answer a missed stage by jumping to the full target.
 
 Keep a free-form stage log in your reply and in `walk_in_stages.md` when you can write files: per stage the spec
-aimed at, the moves, the readings, the candidate seq and the review outcome -- what helps the next reader.
+aimed at, the moves, the readings, the candidate seq, the reviews run (kind and seq) and their outcome -- what helps the next reader.
 
 ### Topology scan (before polishing a lens whose element count may change)
 
@@ -184,9 +207,9 @@ the verdict, the read-back merit, **and** the geometry read-back together.
    to the pre-optimization state.
 2. Confirm the geometry is physical (`check_clearance`) — this is the Step-3 reality
    check, repeated once on the design you are about to keep. Run it BEFORE asking for
-   a look at the figure, not after: a remark about an element looking too thick or too
-   generous is judged against a measured thickness budget, and with no audit in hand
-   there is nothing to judge it against.
+   a look at the figure, not after: a remark about an air gap looking too generous is
+   judged against a measured air budget, and with no audit in hand there is nothing to
+   judge it against.
 
    **It reports; it does not certify.** A `check_clearance` that flags nothing is not a
    statement that the design is manufacturable. It substitutes for a degraded read
@@ -198,10 +221,10 @@ the verdict, the read-back merit, **and** the geometry read-back together.
    what makes a remark about the figure recordable: the candidate's `seq` and its
    `png_sha256` both come from this envelope.
 4. **The midpoint pause — ask, then stop for the steer (the user's, or yours when no
-   human is there).** With the candidate saved, you may invoke the
+   human is there).** With the candidate saved, invoke the
    `design-vision-review` skill with that candidate's seq to get a second pair of eyes on
-   its paired layout figure. Do it here, and whenever the user asks what you think of the
-   layout.
+   its paired layout figure. Running it here is required (Required reviews), and the user
+   may ask for it at any time.
 
    **The reviewer is an ADVISOR, never an autopilot.** What it returns are SUGGESTIONS
    for the user and for you. Nothing it raises edits the design, authors a constraint, or
@@ -229,7 +252,8 @@ Report:
 
 Design class: unchanged  (or: name exactly what changed — see below)
 Setup changes: none  (or: list what YOU changed — wavelengths, fields, aperture, scale)
-Figure review: <n> recorded (<k> unanswered)  (or: silent — the eye found nothing; or: not asked)
+Figure review: <n> recorded (<k> unanswered)  (or: silent — the eye found nothing)
+Aberration review: reviewed seq <N>  (or: none)
 
 Verdict: improved / stable / diverged (improved or stable may carry an _unphysical / _unverified suffix)  (cycles/passes as reported by optimize)
 ```
@@ -273,13 +297,16 @@ a response exists for those ids, bound to those bytes, carrying a non-empty reas
 respond is not an obligation to comply. Declining should be argued, and the argument is
 the reason you record. A decline names a MEASUREMENT that answers what the remark says —
 a passing floor does not answer a proportion remark — and a push-back to preserve
-performance names its cost in numbers, before and after. At the pause the user's steer
+performance names its cost in numbers, before and after. A `too_thick` or `too_thin`
+remark is a balance remark (`design-vision-review`): answer it with centre thickness over
+diameter beside the other elements, never by the element sitting inside a limit. At the pause the user's steer
 IS the response: record it, whichever way it went. With no human there, your own
 recorded acted or declined response is.
 
 Record it rather than merely saying it. A remark you silently dropped and one you
 deliberately dismissed look identical afterwards, and prose in the reply scrolls past.
-Pass the call to the tool that writes it to disk beside the exact bytes it is about:
+Pass the call to the tool that writes it to disk beside the exact bytes it is about. This
+save records a judgment only; a checkpoint save keeps the default `render`:
 
 ```
 save_candidate(design_name=..., render=False, judgment={
@@ -333,7 +360,7 @@ Then:
 - **Disclose any change of design class** — conics freed, glass substituted, element
   count changed — in the `Design class:` line of the report. Always, even when the
   user did not ask.
-- **The figure review is an ADVISOR, not an autopilot.** At the midpoint pause, while a
+- **Running the reviews is required; their findings are advice.** At the midpoint pause, while a
   human is there, you present its suggestions and WAIT for the user's steer; a lever is
   applied only when the user picks it. Nothing it raises edits the design or re-enters
   the loop by itself. With NO human there, you are the steer: act, or decline with a

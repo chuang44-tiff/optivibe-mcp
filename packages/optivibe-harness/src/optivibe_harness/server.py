@@ -338,7 +338,7 @@ TOOLS_SLOT_TOOLS = frozenset({
     "list_variables", "optimize", "place_element", "ramp_aperture", "render_mtf_vs_field",
     "render_ray_fan", "scale_lens", "set_asphere_variable", "set_cb_variable", "set_config_variable",
     "set_grin_variable", "set_vignetting", "set_zoom", "tolerance", "trace_rays", "vary",
-    "verify_beam_path", "verify_collimation", "trial_glass_swaps",
+    "verify_beam_path", "verify_collimation", "trial_glass_swaps", "thermal",
     # The file-hazard delta (reach SaveAs / LoadFile, none reaches an opener)
     "apply_lens_spec", "load_design", "save_candidate", "save_snapshot",
 })
@@ -562,6 +562,8 @@ _SINGLE_SPEC_MODULES = (
     "optivibe_harness.tools.glass_trial",
     # Hand the single OpticStudio seat back (release_engine).
     "optivibe_harness.tools.engine_release",
+    # TH1: the loaded lens over a temperature range, read on a copy (thermal).
+    "optivibe_harness.tools.thermal",
 )
 # Tool modules exposing a ``TOOL_SPECS`` tuple of several ToolSpecs (lens tier
 # + analysis tier).

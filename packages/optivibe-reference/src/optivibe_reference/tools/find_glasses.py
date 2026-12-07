@@ -58,7 +58,11 @@ the rows after removal, ``duplicates_removed`` the rows removed; ``left_out``, `
 THERMAL COLUMNS: ``dndt`` and ``gamma`` (1e-6 /K, relative to air at 20 C, at ``thermal_wavelength``
 micrometres, default the d line) are computed per row in Python from the stored TD line (``glass_thermal``), so their
 windows and sorts run in Python after the SQL fetch: windows before the kind and opt-in screens, the sort before copy
-removal (the first copy in sort order is kept). A None value never matches a window and sorts last.
+removal (the first copy in sort order is kept). A None value never matches a window and sorts last. With no thermal
+window and no thermal sort, the two columns are computed only for the rows that are served. ``thermal_wavelength`` is in
+micrometres and a value above ``_MAX_THERMAL_WAVELENGTH_UM`` is refused (it is probably nanometres). The values are
+Schott-form dn/dT data, fitted for 0.365-1.014 um and -100..140 C, and the air-index part is not trustworthy below
+about 0.2 um (``glass_thermal``); the tool still answers there, as the engine does.
 
 An empty result over a WELL-FORMED window is ``ok: True`` with an empty
 ``candidates`` list — a valid window can legitimately match nothing.
@@ -296,14 +300,29 @@ def _collect_thermal_windows(params):
     return tests, queried
 
 
+# Longest wavelength (um) any catalog glass covers is 39.0 (INFRARED KRS5 and CSBR, measured); 587.6 or 193
+# typed as nanometres is far above this, and no real window in micrometres reaches it.
+_MAX_THERMAL_WAVELENGTH_UM = 100.0
+
+
 def _resolve_thermal_wavelength(params):
-    """The wavelength (um) dndt and gamma are stated at; default the d line."""
+    """The wavelength (um) dndt and gamma are stated at; default the d line. Refuses a value that is not micrometres."""
     if "thermal_wavelength" not in params:
         return LINE_d
     lam = _validate_bound("thermal_wavelength", params["thermal_wavelength"])
     if lam <= 0:
         raise ToolParamError("'thermal_wavelength' must be > 0 (micrometres)")
+    if lam > _MAX_THERMAL_WAVELENGTH_UM:
+        raise ToolParamError(
+            f"'thermal_wavelength' is in micrometres; {lam:g} looks like nanometres "
+            f"(no catalog glass reaches {_MAX_THERMAL_WAVELENGTH_UM:g} um; the d line is 0.5876)"
+        )
     return lam
+
+
+def _thermal_for_all_rows(thermal_tests, sort):
+    """True when a thermal window or a thermal sort needs dndt/gamma for every fetched row."""
+    return bool(thermal_tests) or sort in _THERMAL_FIELDS
 
 
 def _thermal(row, lam):
@@ -347,7 +366,12 @@ def _transmission(it_json, wavelength):
     between neighbours, None outside the rows' range or with no rows."""
     if not it_json:
         return None
-    pts = sorted((w, t ** (10.0 / d)) for w, t, d in json.loads(it_json))
+    # A DB built before 8edddb03 can still hold rows the parser now drops: t < 0 (a complex power), d <= 0, non-finite.
+    pts = sorted(
+        (w, t ** (10.0 / d))
+        for w, t, d in json.loads(it_json)
+        if math.isfinite(w) and math.isfinite(t) and math.isfinite(d) and t >= 0 and d > 0
+    )
     if not pts or not pts[0][0] <= wavelength <= pts[-1][0]:
         return None
     i = bisect.bisect_left([w for w, _ in pts], wavelength)
@@ -443,7 +467,10 @@ def find_glasses(db_conn, params):
                  else f"{sort} IS NULL, {sort}{direction}, catalog, name")
     sql = f"SELECT {cols} FROM {_FROM} WHERE {where_sql} ORDER BY {order_sql}"
     all_rows = db_conn.execute(sql, sql_params).fetchall()
-    thermal = {r[:2]: _thermal(r, th_wave) for r in all_rows}   # keyed by (catalog, name), the primary key
+    # keyed by (catalog, name), the primary key. Only a thermal window or sort needs every row; otherwise the served
+    # rows are filled in below (the output is the same, the index evaluations are not spent on rows never served).
+    thermal = ({r[:2]: _thermal(r, th_wave) for r in all_rows}
+               if _thermal_for_all_rows(thermal_tests, sort) else {})
     if thermal_tests:
         all_rows = [r for r in all_rows
                     if all(_in_window(thermal[r[:2]][f], lo, hi) for f, lo, hi in thermal_tests)]
@@ -491,6 +518,8 @@ def find_glasses(db_conn, params):
         anomaly = cand.pop("pg_f_anomaly")
         cand["also_in"] = others
         cand["transmission"] = None if t_wave is None else _transmission(r[-1], t_wave)
+        if r[:2] not in thermal:
+            thermal[r[:2]] = _thermal(r, th_wave)
         cand.update(thermal[r[:2]])
         cand["pg_f_anomaly"] = anomaly
 
@@ -563,7 +592,9 @@ FIND_GLASSES_SPEC = ToolSpec(
         "obsolete, special, melt), relative_cost, climate, stain, acid, tce and transmission "
         "(internal, 10 mm path, at transmission_wavelength in micrometres, else null). "
         "dndt and gamma=dndt/(n-1)-tce (1e-6/K, relative to air at 20 C, at thermal_wavelength um, "
-        "default d line; null with no catalog dn/dT data) also window by dndt_/gamma_min/max. "
+        "default d line; null with no catalog dn/dT data) also window by dndt_/gamma_min/max. The vendor fit "
+        "covers 0.365-1.014 um and -100..140 C, and values below about 0.2 um are not trustworthy. "
+        "thermal_wavelength is in micrometres; above 100 is refused as nanometres. "
         "Opt-in filters, none applied by default: status (comma list), max_relative_cost, "
         "max_climate, max_stain, min_transmission (needs transmission_wavelength); a glass "
         "whose value is unknown is kept and counted in unknown_kept, screened_out counts "

@@ -1,6 +1,6 @@
 ---
 name: aberration-reviewer
-description: Reviews one aberration figure of a saved lens (ray fan, or field curvature and distortion) and writes the reply file the dispatch names. Reads the design only.
+description: Reviews one aberration figure of a saved lens (ray fan, or field curvature and distortion) and writes the reply file the dispatch names. Changes no lens, but its render tools write figure and data files into the run workspace.
 tools: Read, Write, mcp__optivibe__render_ray_fan, mcp__optivibe__render_field_curvature_distortion
 model: sonnet
 ---

@@ -649,6 +649,14 @@ def _register_call_tool(server, dispatcher, string_params, mcp_types):
     return _call_tool
 
 
+def _harness_version():
+    """The package ``__version__`` -- the one literal the release stager rewrites. Imported lazily:
+    the package ``__init__`` defines it AFTER its own imports, so a module-level import could see a
+    half-initialised package."""
+    import optivibe_harness
+    return optivibe_harness.__version__
+
+
 def build_mcp_server(session):
     """Build an MCP ``Server`` exposing the dispatcher's tools (LAZY mcp import).
 
@@ -668,7 +676,7 @@ def build_mcp_server(session):
     _names = {e["name"] for e in dispatcher.list_tools()}
     _instructions = compose_instructions(_names)
 
-    server = Server("optivibe-harness", instructions=_instructions)
+    server = Server("optivibe-harness", version=_harness_version(), instructions=_instructions)
 
     # Per-tool set of params declared "string" — those must NOT be
     # JSON-reparsed (a string value must stay a string). A tool with no
@@ -748,7 +756,7 @@ def build_composite_mcp_server(dispatcher):
     # served, and falls back to base-only on a partial or degraded set.
     _instructions = compose_instructions(_names)
 
-    server = Server("optivibe", instructions=_instructions)
+    server = Server("optivibe", version=_harness_version(), instructions=_instructions)
 
     # Per-tool set of params declared "string" — see build_mcp_server.
     # Same rule as build_mcp_server: an entry with no param_types -> empty set -> full

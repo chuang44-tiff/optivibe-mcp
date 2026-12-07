@@ -4794,7 +4794,7 @@ def save_candidate(session, params):
                 png_replaced_existing = (
                     None if _prior == "unknown" else _prior in ("png", "other"))
                 try:
-                    os.replace(_minted_png, expected_png_path)
+                    _io.replace_with_retry(_minted_png, expected_png_path)
                     _png_published = True
                 except (OSError, ValueError) as exc:  # noqa: BLE001 — never raise
                     # The proven picture never reached the sibling. This save has NOT
