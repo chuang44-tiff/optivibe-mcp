@@ -549,7 +549,8 @@ def mark_lost(sdir, why):
 
 
 LOST_NOTE = ("Lens tracking was lost in this session (a hook fault); the review rule and the Strehl checks at Stop are "
-             "off for the rest of it. A Stop still needs a promoted lens, and the yield target if one is set.")
+             "off for the rest of it. When Stop checks are enforced with a run budget, a Stop still needs a promoted "
+             "lens, and the yield target if one is set.")
 UNPROBED_NOTE = "enforcement is off here: this endpoint has not been probed for reviewer identity."
 COVER_LINE = "A review covers the lens until the next call that changes it."
 

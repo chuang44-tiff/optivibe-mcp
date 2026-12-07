@@ -87,10 +87,10 @@ _DESCRIPTION = (
     'nominal_check compares the flag-on nominal with the lens as found. glass_td_missing '
     'lists glasses with no thermal index data (air index only). thermal_incomplete: a '
     'sample is missing, give no verdict. Refuses multi-config, non-sequential or afocal '
-    'systems, mirrors, coordinate breaks, surfaces other than Standard and Even Asphere, '
+    'systems, mirrors, coordinate breaks, an object in glass, surfaces other than Standard and Even Asphere, '
     'model glass, material solves other than Substitute, fields off the Y axis and unknown '
     'params.'
-    " refocus='paraxial' or 'best_rms' (analyze only) adds refocused reads and refocus.travel_mm (lens units, refocus.unit); best_rms minimises the field-weighted mean RWCE within +/-0.5 mm of paraxial, not worst-field."
+    " refocus='paraxial' or 'best_rms' (analyze only) adds refocused reads and refocus.travel_mm (mm; the per-row refocus_gap_delta stays in units.length); best_rms minimises the field-weighted mean RWCE within +/-0.5 mm of paraxial, not worst-field."
     " refocus='per_temperature' (optimize only) frees the image gap of every config but the first; those planes "
     "exist only in focus_table."
     " mode='optimize' rests the lens over the range in one call (steps default 2): builds the configs on it "
@@ -99,7 +99,7 @@ _DESCRIPTION = (
     "time_budget_s; algorithm, run_id, auto_normalize, recover_thin refuse), then restores one config, the "
     "variables, TCE, flag and merit, proven (restored). Its trail files hold the thermal lens. A focus solve "
     "on the image gap ends Fixed. Leaves a grid point at the nominal out (config 1 is the nominal; rows' config numbers count temperatures_c after it), and refuses "
-    "other solves and other variables.")
+    "other solves, other variables and a multi-configuration editor with more than one row.")
 
 
 class _Refuse(Exception):
@@ -380,6 +380,10 @@ def _gate_reads(system, p, ctx):
         kind = _mce_type(mce.GetOperandAt(r))
         if kind != "MOFF":
             raise _Refuse(_MULTI, "mce_row", "multi-configuration row %d is %s; only MOFF rows are admitted" % (r, kind))
+    rows = int(mce.NumberOfOperands)
+    if p["mode"] == "optimize" and rows > 1:          # the teardown collapses the editor to one row, so extra rows would be lost
+        raise _Refuse(_MULTI, "mce_rows", "the multi-configuration editor has %d rows; optimize needs one (delete the "
+                      "blank rows first)" % rows)
     afocal = system.SystemData.Aperture.AFocalImageSpace
     if not isinstance(afocal, bool):
         raise _Refuse(_UNREADABLE, "gate", "AFocalImageSpace did not read as a boolean (%r)" % (afocal,))
@@ -389,12 +393,15 @@ def _gate_reads(system, p, ctx):
     n = int(lde.NumberOfSurfaces)
     if n < 3:
         raise _Refuse(_UNREADABLE, "gate", "the lens has %d surfaces; an air gap needs at least 3" % n)
-    for s in range(1, n):
+    for s in range(0, n):
         kind = _tok(lde.GetSurfaceAt(s).Type)
         if kind == "CoordinateBreak":
             raise _Refuse(_UNSUPPORTED, "coordinate_break", "surface %d is a coordinate break" % s)
         if kind not in _ALLOWED_TYPES:
             raise _Refuse(_SURFACE_TYPE, None, "surface %d is %s; only Standard and Even Asphere are read" % (s, kind))
+    if _tok(lde.GetSurfaceAt(0).Material):
+        raise _Refuse(_UNSUPPORTED, "object_medium", "the object surface (surface 0) carries a material; an object in "
+                      "glass is not read")
     air, glass = [], []
     for s in range(1, n - 1):
         row = lde.GetSurfaceAt(s)
@@ -995,8 +1002,12 @@ def _table(rows, ctx, p, nominal):
                 entry["refocus_at_window_edge"] = got["edge"]
         worst["rms_wavefront_refocused"] = max(v for row in rows for v in row["refocus"]["rms"])
         deltas = [row["refocus"]["gap_delta"] for row in rows]
-        table["refocus"] = {"method": method, "metric": _REFOCUS_METRIC, "travel_mm": max(deltas) - min(deltas),
-                              "unit": ctx["units"]}
+        mm = _MM_PER_UNIT.get(ctx["units"])
+        table["refocus"] = {"method": method, "metric": _REFOCUS_METRIC,
+                            "travel_mm": None if mm is None else (max(deltas) - min(deltas)) * mm}
+        if mm is None:
+            table["refocus"]["travel_note"] = ("the lens unit %r has no known size in mm; the travel could not be "
+                                               "stated in mm" % (ctx["units"],))
     return table
 
 
@@ -1095,8 +1106,14 @@ def thermal(session, params):
         return _call(session, params)
     except Exception as exc:  # noqa: BLE001 -- never-raise backstop; a loss travels
         _check(exc)
-        return _ac.error_envelope(_TOOL, _FAILED, "thermal failed (%s)" % safe_exc(exc, repr_form=True),
-                                  reason="fault")
+        env = _ac.error_envelope(_TOOL, _FAILED, "thermal failed (%s)" % safe_exc(exc, repr_form=True),
+                                 reason="fault")
+        if isinstance(params, dict) and params.get("mode") == "optimize":
+            env.update(mode="optimize", restored=None, state_mutated=None,
+                       recovery="the lens state is unproven: reload your saved candidate with load_design")
+        elif isinstance(params, dict) and params.get("mode") == "analyze":
+            env["design_untouched"] = None
+        return env
 
 
 TOOL_SPEC = ToolSpec(

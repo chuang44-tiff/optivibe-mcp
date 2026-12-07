@@ -550,7 +550,8 @@ def _complete_table(session, p, ctx, st):
 def _refocus_result(ctx, st):
     deltas = [row["refocus_gap_delta"] for row in st["focus_table"]]
     return {"focus_table": st["focus_table"],
-            "refocus": {"method": "per_temperature", "travel_mm": max(deltas) - min(deltas), "unit": ctx["units"],
+            "refocus": {"method": "per_temperature",
+                        "travel_mm": (max(deltas) - min(deltas)) * T._MM_PER_UNIT[ctx["units"]],
                         "housing_reference": _HOUSING_REFERENCE}}
 
 
@@ -1224,9 +1225,14 @@ def run(session, p):
             return _refusal(r, p, ctx)
         if not _tools_slot_free(system):                                                   # 7b
             _unlink(path)
+            untouched, diffs, lost = T._prove(session, rec)      # reads only: no tool is opened on the busy slot
+            if lost is not None:
+                raise lost
             return _refusal(T._Refuse(T._FAILED, "engine_busy", "the engine's tool slot is not read as free before the "
-                                      "build; no lens write was made"), p, ctx, restored=True, state_mutated=False,
-                            prescription_changed=False, recovery=_RECOVERY_BUSY_PRE)
+                                      "build; no lens write was made"), p, ctx, restored=untouched,
+                            state_mutated=None if untouched is None else not untouched,
+                            prescription_changed=False if untouched is True else None,
+                            differences=[list(d) for d in diffs[:5]], recovery=_RECOVERY_BUSY_PRE)
     except T._Refuse as r:
         _unlink(path)
         return _refusal(r, p, ctx)

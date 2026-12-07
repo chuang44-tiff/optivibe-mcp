@@ -813,7 +813,7 @@ function envEntry(t, open){
     const sp = sparkline(t); if(sp) d.append(sp[0], sp[1]);
   }
   if(rf){
-    line(dash(rf.method) + ", travel " + dash(rf.travel_mm, f3) + " " + (rf.unit || ""));
+    line(dash(rf.method) + ", travel " + dash(rf.travel_mm, f3) + " " + (rf.unit || "mm"));      // 0.2.7: the key names its unit; an older trail file may carry its own unit key
     if(W && W.rms_wavefront_refocused != null) line("worst fixed " + dash(W.rms_wavefront, f3) + ", refocused " + f3(W.rms_wavefront_refocused));
   }
   if(t.focus_table && t.focus_table.length){

@@ -12,6 +12,8 @@
               "--from",
               "optivibe-mcp==0.2.7",
               "python",
+              "-c",
+              "import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')",
               "${CLAUDE_PLUGIN_ROOT}/hooks/session_notice.py"
             ],
             "timeout": 60
@@ -31,6 +33,8 @@
               "--python",
               "3.11",
               "python",
+              "-c",
+              "import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')",
               "${CLAUDE_PLUGIN_ROOT}/hooks/glass_clock_hook.py",
               "enforce",
               "prompt"
@@ -54,6 +58,8 @@
               "--from",
               "optivibe-mcp==0.2.7",
               "python",
+              "-c",
+              "import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')",
               "${CLAUDE_PLUGIN_ROOT}/hooks/run_viewer_launch_hook.py"
             ],
             "timeout": 15
@@ -72,6 +78,8 @@
               "--python",
               "3.11",
               "python",
+              "-c",
+              "import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')",
               "${CLAUDE_PLUGIN_ROOT}/hooks/run_clock_hook.py",
               "note",
               "pre"
@@ -94,6 +102,8 @@
               "--python",
               "3.11",
               "python",
+              "-c",
+              "import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')",
               "${CLAUDE_PLUGIN_ROOT}/hooks/glass_clock_hook.py",
               "enforce",
               "post"
@@ -115,6 +125,8 @@
               "--python",
               "3.11",
               "python",
+              "-c",
+              "import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')",
               "${CLAUDE_PLUGIN_ROOT}/hooks/run_clock_hook.py",
               "note",
               "post"
@@ -135,6 +147,8 @@
               "--python",
               "3.11",
               "python",
+              "-c",
+              "import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')",
               "${CLAUDE_PLUGIN_ROOT}/hooks/run_clock_hook.py",
               "note",
               "post"
@@ -156,6 +170,8 @@
               "--python",
               "3.11",
               "python",
+              "-c",
+              "import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')",
               "${CLAUDE_PLUGIN_ROOT}/hooks/glass_clock_hook.py",
               "enforce",
               "stop"
@@ -176,6 +192,8 @@
               "--python",
               "3.11",
               "python",
+              "-c",
+              "import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')",
               "${CLAUDE_PLUGIN_ROOT}/hooks/run_clock_hook.py",
               "note",
               "stop"

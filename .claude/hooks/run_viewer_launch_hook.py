@@ -180,7 +180,7 @@ def main(argv=None):
     try:
         viewer = argv[argv.index("--viewer") + 1] if "--viewer" in argv else default_viewer()
         out = run(json.loads(sys.stdin.read() or "null"), os.environ, viewer)
-    except Exception:
+    except BaseException:
         return 0
     if out:
         sys.stdout.write(out)
