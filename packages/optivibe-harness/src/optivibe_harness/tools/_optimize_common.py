@@ -1259,12 +1259,14 @@ def _scan_per_config_thin(system):
     an abort is not a degraded reading
    .
 
-    Returns the offender list (possibly empty); the empty list means the
-    gate does not fire (byte-identical to today for a single-config / non-zoom system).
+    Returns the gate envelope ``{offenders, scan_completed, fault}`` (``_gate_scan_result``):
+    an empty ``offenders`` with ``scan_completed`` True means the gate does not fire; a
+    count fault gives ``scan_completed`` False with a ``fault`` and NO offenders, so "could
+    not scan" is never the same value as "scanned clean".
     """
     mce = getattr(system, "MCE", None)
     if mce is None:
-        return []
+        return _gate_scan_result()
     # Fold-awareness (L30 shared predicate): a FOLDED system uses NEGATIVE thickness
     # by design (the fold leg), so a per-config THIC <= 0 is NOT unbuildable there — the
     # THIC<=0 audit is UNFOLDED-ONLY, exactly like check_clearance's per-gap thickness audit
@@ -1274,16 +1276,18 @@ def _scan_per_config_thin(system):
     try:
         from . import _layout_geometry as _geom
         if _geom.system_is_folded(system):
-            return []
+            return _gate_scan_result()
     except Exception:  # noqa: BLE001 — a fold-read hiccup must not crash the scan
         pass
     try:
-        n_operands = int(mce.NumberOfOperands)
-        n_configs = int(mce.NumberOfConfigurations)
-    except Exception:  # noqa: BLE001 — a wedged MCE -> no scan, never crash
-        return []
+        # Both counts go through the shared two-reader guard, so a count the readers
+        # disagree on is a FAULT, not a shorter walk.
+        n_operands = _usable_operand_count(mce.NumberOfOperands)
+        n_configs = _usable_operand_count(mce.NumberOfConfigurations, "NumberOfConfigurations")
+    except Exception as exc:  # noqa: BLE001 — a wedged / lying MCE count -> DISCLOSED fault
+        return _gate_scan_result(name=_SCAN_NAME_PER_CONFIG_THIN, stage=_SCAN_STAGE_COUNT, exc=exc)
     if n_operands <= 0 or n_configs <= 0:
-        return []
+        return _gate_scan_result()
     offenders = []
     for row in range(1, n_operands + 1):
         try:
@@ -1346,7 +1350,7 @@ def _scan_per_config_thin(system):
                 offenders.append(
                     {"row": row, "surface": surface, "config": cfg, "value": value}
                 )
-    return offenders
+    return _gate_scan_result(offenders)
 
 
 # --------------------------------------------------------------------------- #
@@ -1584,21 +1588,20 @@ def _scan_inert_dofs(system):
     GUARDED (this runs inside the NON-MUTATING preflight and must
     NEVER raise an ``Exception``); an unreadable LDE / inventory / surface contributes
     nothing (fail-closed — never refuse on a hiccup).
-    Returns the offender list (possibly empty); an empty list means the gate does not fire.
+    Returns the gate envelope ``{offenders, scan_completed, fault}`` (``_gate_scan_result``);
+    a fault in the LDE handle, the surface count (the same two-reader guard as the operand
+    count) or the inventory gives ``scan_completed`` False and NO offenders.
     """
+    stage = _SCAN_STAGE_MFE
     try:
         lde = system.LDE
-        n = int(lde.NumberOfSurfaces)
-    except Exception:  # noqa: BLE001 — an unreadable LDE -> no scan, never crash
-        return []
-    try:
+        stage = _SCAN_STAGE_COUNT
+        n = _usable_operand_count(lde.NumberOfSurfaces, "NumberOfSurfaces")
+        stage = _SCAN_STAGE_CENSUS
         variable_member = _solve_type_variable_enum(system)
-    except Exception:  # noqa: BLE001 — an unresolvable Variable member -> no scan
-        return []
-    try:
         inventory = _variable_inventory(system, variable_member)
-    except Exception:  # noqa: BLE001 — a wedged inventory -> no scan, never crash
-        return []
+    except Exception as exc:  # noqa: BLE001 — a fault is DISCLOSED, never served as clean
+        return _gate_scan_result(name=_SCAN_NAME_INERT_DOF, stage=stage, exc=exc)
     offenders = []
     for item in inventory:
         source = item.get("source")
@@ -1616,7 +1619,7 @@ def _scan_inert_dofs(system):
             continue
         if _surface_is_inert(lde, surface) is True:
             offenders.append({"source": source, "surface": surface, "cell": cell})
-    return offenders
+    return _gate_scan_result(offenders)
 
 
 # The curated ray-trace operand TypeName set + the ray-free-merit
@@ -1716,6 +1719,8 @@ _SCAN_FAULT_STAGES = (
 _SCAN_NAME_RANGES = "malformed-range"
 _SCAN_NAME_RAYFREE = "ray-free-merit"
 _SCAN_NAME_NEGATIVE_WEIGHT = "negative-merit-weight"
+_SCAN_NAME_PER_CONFIG_THIN = "per-config-thin"
+_SCAN_NAME_INERT_DOF = "inert-dof"
 
 #: The final clause of a fault sentence, and the reason it is a PARAMETER.
 #:
@@ -1859,7 +1864,21 @@ def _scan_fault_disclosure(scan_name, stage, exc, *,
 # fractional count cannot truncate any of them. The rationale below moved here
 # with the guard. It raises; each scanner's own ``except`` turns the raise into its
 # disclosed scan fault.
-def _usable_operand_count(raw_n):
+def _gate_scan_result(offenders=(), name=None, stage=None, exc=None):
+    """The ONE envelope of the per-config-thin and inert-DOF gating scanners.
+
+    ``{offenders, scan_completed, fault}``, the same shape ``_scan_negative_weights`` returns
+    (``fault`` is ``(sentence, record)`` or ``None``). A fault (``name`` given) carries NO
+    offenders: a scan that could not read its count never fabricates a finding, and it is
+    never the same value as a clean scan.
+    """
+    fault = None if name is None else _scan_fault_disclosure(
+        name, stage, exc, gating_clause=_SCAN_FAULT_GATE_SKIPPED)
+    return {"offenders": [] if name else list(offenders),
+            "scan_completed": name is None, "fault": fault}
+
+
+def _usable_operand_count(raw_n, what="NumberOfOperands"):
     # A NON-INTEGRAL COUNT IS A FAULT, NOT A CEILING. ``int(1.9)`` is 1, which would
     # walk one row of a two-row merit, find no offender, and return
     # ``scan_completed: True`` -- a TRUNCATED scan wearing a completed scan's
@@ -1867,7 +1886,7 @@ def _usable_operand_count(raw_n):
     # ray-free and range scanners are advisory and once truncated here silently (a
     # 1.9 count served a fabricated finding); all three now share this one rule.
     if isinstance(raw_n, bool) or not isinstance(raw_n, (int, float)):
-        raise TypeError("NumberOfOperands is not a number: %r" % (raw_n,))
+        raise TypeError("%s is not a number: %r" % (what, raw_n))
     # THROUGH THE BASE SLOT, for the same reason the weight predicate above does it,
     # and it is here because the first version of this guard did NOT. Testing
     # ``float(raw_n) != int(raw_n)`` dispatches BOTH conversions to the object, so a
@@ -1906,8 +1925,7 @@ def _usable_operand_count(raw_n):
     # subclass); on float liar (``__float__``->1.0, ``__int__``->1 at a
     # true 1.9) the base slot reads 1.9 against 1 and it still faults.
     if n_ops != int(raw_n) or n_ops < 0:
-        raise ValueError("NumberOfOperands is not a usable count: %r"
-                         % (raw_n,))
+        raise ValueError("%s is not a usable count: %r" % (what, raw_n))
     return int(n_ops)
 
 

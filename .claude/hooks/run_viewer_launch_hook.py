@@ -22,7 +22,14 @@ HOOK_NAME = "run_viewer_launch_hook.py"
 MODULE = "optivibe_viewer"                          # the installed viewer package; as a `viewer` value it means "start with -m, import it for resolve_run"
 QUIT_MIN = "30"
 DEADLINE = 0.7                                      # seconds, for all the probes together
-MARKER_DIR = os.path.join(tempfile.gettempdir(), "optivibe_run_viewer_hook")
+
+
+def marker_dir_default():
+    """The hook's marker folder: per user on POSIX (the uid in the name); the temp folder is already per user on Windows."""
+    return os.path.join(tempfile.gettempdir(), "optivibe_run_viewer_hook" + ("-%d" % os.getuid() if hasattr(os, "getuid") else ""))
+
+
+MARKER_DIR = marker_dir_default()
 
 
 def checkout_viewer():
@@ -173,7 +180,7 @@ def main(argv=None):
     try:
         viewer = argv[argv.index("--viewer") + 1] if "--viewer" in argv else default_viewer()
         out = run(json.loads(sys.stdin.read() or "null"), os.environ, viewer)
-    except Exception:
+    except BaseException:
         return 0
     if out:
         sys.stdout.write(out)

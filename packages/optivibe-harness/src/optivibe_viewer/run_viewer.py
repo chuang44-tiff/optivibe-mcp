@@ -11,6 +11,16 @@ from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RO = tuple("analyze_ get_ read_ check_ describe_ list_ trace_ render_ lookup_ find_ dump_ save_ record_ promote_ dry_run".split())
+RENDERS = ("render_ray_fan", "render_field_curvature_distortion")
+SAVE_ID = re.compile(r"\{'ok': True, 'design_name': '([^']*)', 'label': (?:'[^']*'|\"[^\"]*\"), 'seq': (\d+), ")   # read by position, with match on the whole return: the label is one quoted value, so text inside it cannot supply the seq
+REVIEW_FIG = re.compile(r"'path': '[^']*?[\\/](review_\d+)[\\/]+((?:fan|fcd)_c\d{1,3}(?:_body)?\.png)'")
+CAND_DIR = re.compile(r"'candidates_dir': '([^']*)'")                          # in the head of a save return
+SYS_FILE = re.compile(r"'system_file': '([^']*)'")                             # in the head of a load_design return
+THERMAL_MAX = 10
+THERMAL_KEEP = ("housing", "units", "nominal_c", "range_c", "rows", "worst", "nominal_check", "refocus", "glass_td_missing",
+                "glass_td_reason", "design_untouched", "temperatures_c", "restored", "state_mutated", "recovery",
+                "prescription_changed", "merit_before", "merit_after", "merit_note", "focus_table", "warning",
+                "error_family", "reason", "error")
 GATE = {"png": 5.0, "zmx": 2.0, "trail": 2.0}          # minimum file age in seconds before an open
 SUBAGENT_TOOLS = ("Agent", "Task")
 PAST_S = 3600.0                                     # quiet this long = a past run
@@ -98,6 +108,40 @@ def lit(s):
         return None
 
 
+def logged_path(s):
+    """A path as it stands in a result_repr (doubled backslashes), folded for comparison: one forward slash per separator run,
+    no trailing slash, lower case."""
+    return re.sub(r"[\\/]+", "/", str(s)).rstrip("/").lower()
+
+
+def thermal_entry(r, status, family, base):
+    """One env-panel entry from a logged thermal row. Never raises.
+    Returns {"seq", "ts", "status", "family", "base", "mode", "readable"} plus each THERMAL_KEEP key the parsed result holds.
+    readable is False when lit(result_repr) is not a dict (then no result key is copied) or when the kept values cannot be written as JSON
+    (json.dumps(clean(...), allow_nan=False), the form the server sends); then no result key is copied either, except that a refused or
+    raised row whose parse holds design_untouched carries it as the boolean "is True", so a refused row that changed the lens stays an edit.
+    mode is result["mode"], else the 'mode' value read from the args text by regex, else "?"."""
+    try:
+        res = lit(r.get("result_repr"))
+        ok = isinstance(res, dict)
+        m = re.search(r"'mode': '([^']*)'", str(r.get("args") or ""))
+        mode = (res.get("mode") if ok else None) or (m.group(1) if m else "?")
+        out = {"seq": r.get("seq"), "ts": r.get("ts"), "status": status, "family": family, "base": base, "mode": mode if isinstance(mode, str) else "?",
+               "readable": ok}
+        if ok:
+            kept = {k: res[k] for k in THERMAL_KEEP if k in res}
+            try:
+                json.dumps(clean(dict(out, **kept)), allow_nan=False)      # the form the server sends: a set or an inf key makes the entry unreadable
+                out.update(kept)
+            except Exception:
+                out["readable"] = False                     # keeps seq, ts, status, family, base and mode; copies no result key
+                if status != "ok" and "design_untouched" in res:
+                    out["design_untouched"] = res["design_untouched"] is True      # a refused row that changed the lens is still an edit
+        return out
+    except Exception:                                       # a row the page cannot read is still one entry
+        return {"seq": r.get("seq") if isinstance(r, dict) else None, "ts": None, "status": status, "family": family, "base": base, "mode": "?", "readable": False}
+
+
 def clean(o):
     if isinstance(o, float):
         return "inf" if math.isinf(o) and o > 0 else ("-inf" if math.isinf(o) else (None if math.isnan(o) else o))
@@ -176,8 +220,34 @@ class Tail:
             try:
                 out.append(json.loads(l.decode("utf-8", "replace")))
             except ValueError:
-                pass
+                out.append(None)                                    # a complete line that is not JSON: the caller counts it as an edit
         return out
+
+
+CUT_TAIL = re.compile(r"\.\.\.\[truncated \d+ chars\]$")          # _io.safe_repr's in-band marker for a cut return
+
+
+def at_envelope_top(text, needle):
+    """True when needle starts at the envelope's own top level (brace depth 1, outside any quoted string), never in quoted text."""
+    depth, quote, i, n = 0, None, 0, len(text)
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\":
+                i += 1
+            elif c == quote:
+                quote = None
+        else:
+            if depth == 1 and text.startswith(needle, i):
+                return True
+            if c in "'\"":
+                quote = c
+            elif c in "{[(":
+                depth += 1
+            elif c in "}])":
+                depth -= 1
+        i += 1
+    return False
 
 
 def classify_call(r):
@@ -186,7 +256,7 @@ def classify_call(r):
         return "error", (e.get("type") if isinstance(e, dict) else str(e))[:60]
     rr = r.get("result_repr") or ""
     head = rr[:4000]
-    if rr.startswith("{'ok': False") or "'result': {'ok': False" in head:
+    if rr.startswith("{'ok': False") or at_envelope_top(head, "'result': {'ok': False"):
         m = re.search(r"'error_family': '([^']+)'", head)
         return "refused", m.group(1) if m else ""
     return "ok", ""
@@ -212,11 +282,17 @@ class Metrics:
         self.edits, self.snap, self.base, self.per_cand, self.cand_path = 0, {}, "?", {}, {}
         self.trend = {"strehl": [], "merit": [], "breaks": [], "merit_edits": []}
         self.calls, self.n_rows, self.first_ts, self.last_ts = [], 0, None, None
+        self.anchor, self.rv, self.cdirs, self.thermal, self.n_thermal = None, {}, set(), [], 0
 
     def apply(self, r, who="main"):
         tool = r["call"].split("(")[0]
         t = ts_of(r["ts"])
         status, family = classify_call(r)
+        th = thermal_entry(r, status, family, self.base) if tool == "thermal" else None
+        if th is not None:
+            self.thermal.append(th)
+            del self.thermal[:-THERMAL_MAX]
+            self.n_thermal += 1
         res = lit(r.get("result_repr")) if tool in ("optimize", "analyze_strehl", "get_first_order", "save_candidate") and status == "ok" else None
         res = res if isinstance(res, dict) else {}
         self.n_rows += 1
@@ -227,13 +303,36 @@ class Metrics:
                            "dur": r["dur_ms"] / 1000.0 if r.get("dur_ms") is not None else None, "args": (r.get("args") or "")[:100]})
         del self.calls[:-20]
         if status != "ok":
+            logged = r.get("result_repr") or ""
+            gone = "'replaced_prior_system': True" in logged or "'state_mutated': True" in logged      # a refused call that already changed the lens
+            cut = CUT_TAIL.search(logged) is not None                  # a cut return may have lost its flag: owner's ruling, a cut is a change
+            unparsed_changed = lit(logged) is None and at_envelope_top(logged, "'design_untouched': False")   # e.g. a bare inf in the differences
+            if gone or cut or unparsed_changed or (th is not None and th.get("design_untouched", True) is not True):
+                self.edits += 1                      # the lens is no longer proven to be the one before this call
             return
         args = lit(r.get("args")) or {}
         stamp = lambda v: {"v": v, "stamp": self.edits, "seq": r["seq"], "ts": r["ts"]}
-        if not tool.startswith(RO):
+        if not tool.startswith(RO) and not (th is not None and th.get("design_untouched") is True):
             self.edits += 1
             if any(w in tool for w in ("operand", "merit", "constraint")):
                 self.trend["merit_edits"].append(t)
+        rr = r.get("result_repr") or ""
+        if tool == "save_candidate":
+            m = SAVE_ID.match(rr)
+            self.anchor = (("id", cid(m.group(1), int(m.group(2)))), self.edits) if m else None
+            d = CAND_DIR.search(rr[:1200])
+            if d:
+                self.cdirs.add(logged_path(d.group(1)))
+        elif tool == "load_design":
+            m = SYS_FILE.search(rr[:1500])
+            p = logged_path(m.group(1)) if m else ""
+            ok = p.endswith(".zmx") and os.path.dirname(p) in self.cdirs
+            self.anchor = (("file", os.path.basename(p)), self.edits) if ok else None
+        elif tool in RENDERS:
+            m = REVIEW_FIG.search(rr[:4000])
+            if m:
+                live = self.anchor is not None and self.anchor[1] == self.edits
+                self.rv[(m.group(1), m.group(2))] = (self.anchor[0] if live else None, self.n_rows)
         if tool == "load_design":
             self.snap = {}
             p, b = args.get("path"), args.get("best")
@@ -520,6 +619,7 @@ class Viewer:
             c["same_as_prev"] = prev.get(c["design"]) == g
             prev[c["design"]] = g
             c["metrics"] = self.metrics.per_cand.get(c["id"], {}) if self._measured_here(c, dirs) else {}
+            c["review"] = self._review(c, dirs, time.time())
         for c in self.cands:
             mem = [o for o in self.cands if o["group"] == c["group"] and o["png"]]
             own = [o for o in mem if o is c]
@@ -535,6 +635,47 @@ class Viewer:
             return True
         n = os.path.normcase(os.path.normpath(sp))
         return n == os.path.normcase(os.path.normpath(os.path.join(self.zdir, c["filename"]))) or (len(dirs) == 1 and os.path.dirname(n) not in dirs)
+
+    def _review(self, c, dirs, now):
+        """{fig: {"dir": "review_<n>", "files": [names]}} for fig in ("fan", "fcd"), or None.
+        refs = {("id", c["id"])} when self._measured_here(c, dirs); plus ("file", c["filename"].lower()) when len(dirs) <= 1.
+        For each fig: among the metrics.rv files owned by one of refs whose name starts with fig, take the folder of the newest
+        row. pngs = that folder's owned names of this fig, sorted; each only when dstat on it (through the folder memo) succeeds, is a
+        regular file of size > 0, and is at least GATE["png"] seconds old. An OSError leaves the name out. With no PNG left the fig is
+        left out, reply or not. Otherwise the reply "<fig>_reply.md" is added, under the same tests, only when (a) every rv file of
+        this fig in this folder is owned by one of refs, and (b) its mtime is not before the newest mtime in pngs: a reply older than
+        a figure beside it was written about other bytes."""
+        refs = set()
+        if self._measured_here(c, dirs):
+            refs.add(("id", c["id"]))
+        if len(dirs) <= 1:
+            refs.add(("file", c["filename"].lower()))
+        rv = self.metrics.rv
+        out = {}
+
+        def readable(folder, name):
+            try:
+                st = dstat(os.path.join(self.root, folder, name), self._dirs)
+            except OSError:
+                return None
+            return st.st_mtime if stat.S_ISREG(st.st_mode) and st.st_size > 0 and now - st.st_mtime >= GATE["png"] else None
+
+        for fig in ("fan", "fcd"):
+            mine = {k: v for k, v in rv.items() if k[1].startswith(fig) and v[0] in refs}
+            if not mine:
+                continue
+            folder = max(mine, key=lambda k: mine[k][1])[0]
+            times = {n: readable(folder, n) for n in sorted(k[1] for k in mine if k[0] == folder)}
+            times = {n: t for n, t in times.items() if t is not None}
+            if not times:
+                continue
+            files = list(times)
+            reply = fig + "_reply.md"
+            rt = readable(folder, reply)
+            if rt is not None and rt >= max(times.values()) and all(v[0] in refs for k, v in rv.items() if k[0] == folder and k[1].startswith(fig)):
+                files.append(reply)
+            out[fig] = {"dir": folder, "files": files}
+        return out or None
 
     def _live(self):
         pool = []
@@ -629,6 +770,7 @@ class Viewer:
         open_main = next(({"name": self.tr.uses[i]["name"].replace("mcp__optivibe__", ""), "t": self.tr.uses[i]["t"]} for i in reversed(self.tr.open_ids)
                           if self.tr.uses[i]["name"] not in SUBAGENT_TOOLS + ("SendMessage",)), None) if self.tr else None
         names = sorted({c["design"] for c in self.cands})
+        rev = {c["id"]: c["review"] for c in self.cands if c.get("review")}
         now_blk = dict(m.now(), last_save_ts=distinct[-1]["t"] if distinct else None, unanswered=unanswered, open_main=open_main,
                        last_call=m.calls[-1] if m.calls else None, base_id=next((c["id"] for c in self.cands if c["filename"] == m.base), None))
         for k in ("strehl", "merit", "efl", "wfno"):
@@ -642,7 +784,9 @@ class Viewer:
                 "live": {k: self.live[k] for k in ("rel", "mtime", "is_trail", "cand")} if self.live else None,
                 "calls": m.calls[::-1], "messages": self.tr.msgs[::-1] if self.tr else [], "transcript": self.tr.tail.path if self.tr else None,
                 "agents": self.agents if sub_dir else None,
-                "trend": dict(m.trend, saved=saved)}
+                "trend": dict(m.trend, saved=saved),
+                **({"reviews": rev} if rev else {}),
+                **({"thermal": {"n": m.n_thermal, "calls": m.thermal[::-1]}} if m.n_thermal else {})}
 
     def _png_rev(self, ident):
         """Revision token of the PNG of candidate `ident`: "<st_mtime_ns>-<st_size>" from dstat (never a path stat of a file the harness replaces), or None
@@ -692,11 +836,18 @@ class Viewer:
             return clean(dict(self.payloads[key], id=which if which == "live" else c["id"], diff_base=base["id"] if base else None,
                               diff_summary=summary, **extra))
 
-    def png(self, ident):
-        """(status, bytes|None): 404 unknown id or no PNG (by lookup), 503 not now."""
+    def png(self, ident, f=None):
+        """(status, bytes|None): 404 unknown id or no PNG (by lookup), 503 not now. With f: one file of the candidate's aberration review,
+        by equality with a name in the server's own list; the folder comes from the server's map, the logged path is never opened."""
         with self.lock:
             self.refresh()
             c = next((c for c in self.cands if c["id"] == ident), None)
+            if f is not None:
+                one = ((c or {}).get("review") or {}).get(f[:3])
+                if not one or f not in one["files"]:
+                    return 404, None
+                data = read_file(os.path.join(self.root, one["dir"], f), "png")
+                return (200, data) if data is not None else (503, None)
             if c is None or not c["png"]:
                 return 404, None
             data = read_file(os.path.join(self.zdir, c["png"]), "png")
@@ -888,6 +1039,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
 
@@ -911,10 +1063,22 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _drain(self):
+        """Read and drop a request body of 1..65536 bytes (the accepted path's cap) so that a refused answer does not close on unread bytes, which resets the
+        connection on Windows before the client reads the answer. Never parsed, never used; a larger body or a missing or bad length is not read."""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            if 0 < n <= 65536:
+                self.rfile.read(n)
+        except (ValueError, OSError):
+            pass
+
     def _host_ok(self):
-        """Host must be 127.0.0.1:<port> or localhost:<port>: a foreign page that resolves its name to this machine is refused, nothing read."""
+        """Host must be 127.0.0.1:<port> or localhost:<port>: a foreign page that resolves its name to this machine is refused; the body is read and dropped, never used."""
         ok = (self.headers.get("Host") or "").lower() in ("127.0.0.1:%d" % self.server.server_address[1], "localhost:%d" % self.server.server_address[1])
         if not ok:
+            if self.command == "POST":
+                self._drain()      # a GET is refused as before
             self._json(403, {"error": "bad host"})
         return ok
 
@@ -933,8 +1097,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         br = self.server.browser
         if urlparse(self.path).path != "/api/roots" or br is None:
+            self._drain()
             return self._json(404, {"error": "not found"})
         if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+            self._drain()
             return self._json(415, {"error": "content type must be application/json"})
         try:
             n = int(self.headers.get("Content-Length") or 0)
@@ -951,8 +1117,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         u = urlparse(self.path)
         if self._is_view(u.path):
-            self.server.last_request = time.time()                  # --quit-unviewed: only a VIEW counts as "someone is looking": the page itself, or a
-            # browser's fetch (every modern browser sends Sec-Fetch-Site or Referer; http.client and urllib send neither, so a plain HTTP probe is no view)
+            self.server.last_request = time.time()                  # --quit-unviewed: only a VIEW counts as "someone is looking": a view is what _is_view
+            # says; http.client and urllib send no Sec-Fetch-Site and no Referer, so a plain HTTP probe of anything but / is no view
         q = parse_qs(u.query)
         br, v = self.server.browser, self.server.viewer
         if br is not None and u.path in ("/api/state", "/api/lens", "/png") and not (u.path == "/api/state" and "run" not in q):
@@ -970,8 +1136,10 @@ class Handler(BaseHTTPRequestHandler):
             r = v.lens((q.get("id") or [""])[0])
             return self._json(400, {"error": "unknown id"}) if r is None else self._json(200, r)
         if u.path == "/png":
-            code, data = v.png((q.get("id") or [""])[0])
-            return self._send(code, data, "image/png") if data else self._json(code, {"error": "no png"})
+            f = (q.get("f") or [None])[0]
+            code, data = v.png((q.get("id") or [""])[0], f)
+            ctype = "text/plain; charset=utf-8" if f and f.endswith(".md") else "image/png"
+            return self._send(code, data, ctype) if data else self._json(code, {"error": "no png"})
         self._json(404, {"error": "not found"})
 
 
@@ -1009,7 +1177,7 @@ def main(argv=None):
     ap.add_argument("--idle", type=float, default=180.0)
     ap.add_argument("--transcript")
     ap.add_argument("--quit-unviewed", type=float, default=None, metavar="MIN",
-                    help="exit cleanly when no page view has arrived for MIN minutes: GET /, or a request with a Sec-Fetch-Site or Referer header (default: never)")
+                    help="exit cleanly when no page view has arrived for MIN minutes: a view is GET /, or a request whose Sec-Fetch-Site is same-origin or none, or, without that header, whose Referer is on 127.0.0.1 or localhost (default: never)")
     a = ap.parse_args(argv)
     if a.browse is not None and (a.folder or a.transcript or a.quit_unviewed is not None):
         ap.error("--browse takes the roots only: no folder, --transcript or --quit-unviewed")

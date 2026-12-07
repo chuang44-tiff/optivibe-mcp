@@ -19,6 +19,9 @@ lenses and the script that measures a lens file the way the pages do. The opus-c
 
 The 60× seed is `seeds/seed_BEST_apo60x.zmx`. The zoom seed is `seeds/seed_BEST_zoom20x_pana5g.zmx`.
 
+To write a brief of your own, start from [BRIEF-TEMPLATE.md](BRIEF-TEMPLATE.md): the parts a brief needs, why each
+is there, and these demos' briefs as filled examples.
+
 ## The briefs
 
 Each brief is the text the agent received, with one difference: the line that named the lens file

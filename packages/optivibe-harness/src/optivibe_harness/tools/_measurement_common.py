@@ -32,7 +32,7 @@ from .._io import safe_float
 from .analysis_operand import _merit_operand_enum, _SUSPICIOUS_MAGNITUDE
 from ._solve_cells import is_driving
 from ..enums import _resolve_enum
-from ..errors import SessionClosedError, ToolParamError, map_dotnet_exception
+from ..errors import SessionClosedError, ToolParamError, map_dotnet_exception, transport_loss
 
 # A 9-arg GetOperandValue takes (type, a2, a3, a4, a5, a6, a7, a8, a9). The
 # trailing args are MANDATORY (analysis_operand). Unused slots are
@@ -54,25 +54,8 @@ def suspicious_sentinel(raw):
     return (not math.isfinite(raw)) or abs(raw) >= _SUSPICIOUS_MAGNITUDE
 
 
-def _transport_loss(exc):
-    """The transport-loss link in ``exc``'s ``__cause__`` chain (``exc`` itself first), else ``None``.
-
-    A link is a loss when it IS a ``SessionClosedError`` or ``map_dotnet_exception`` maps it to one
-    (type-keyed, never a message). Cause-only (``__context__`` is not followed), at most 8 links,
-    cycle-safe, and a raising ``__cause__`` ends the walk. The caller raises the LINK, never a wrapper.
-    """
-    seen, link = set(), exc
-    for _ in range(8):
-        if link is None or id(link) in seen:
-            return None
-        if isinstance(link, SessionClosedError) or isinstance(map_dotnet_exception(link), SessionClosedError):
-            return link
-        seen.add(id(link))
-        try:
-            link = getattr(link, "__cause__", None)
-        except Exception:  # noqa: BLE001 — a hostile attribute ends the walk
-            return None
-    return None
+# The one shared predicate lives in errors.py; this alias keeps every existing import working.
+_transport_loss = transport_loss
 
 
 def slot_range_problem(system, named):
@@ -285,7 +268,7 @@ def read_field_hy(system):
 def image_surface_index(system):
     """The image surface index (``NumberOfSurfaces - 1``), or ``None`` if unresolvable.
 
-    Guarded (a ``NumberOfSurfaces`` throw -> ``None``); ``None`` when < 2 surfaces.
+    Guarded (a ``NumberOfSurfaces`` throw -> ``None``, EXCEPT a transport loss, which is re-raised); ``None`` when < 2 surfaces.
     Callers treat ``None`` as fail-closed (G1: loud surf-0; G2: analysis_empty). Shared
     by BOTH ``analysis_operand.get_operand`` (the surf default) AND
     ``analysis_measure.analyze_lateral_color`` (the internal image-surface resolve) — one
@@ -293,7 +276,10 @@ def image_surface_index(system):
     """
     try:
         n = int(system.LDE.NumberOfSurfaces)
-    except Exception:  # noqa: BLE001 — fail-closed: an unreadable count -> None
+    except Exception as exc:  # noqa: BLE001 — fail-closed: an unreadable count -> None
+        loss = transport_loss(exc)
+        if loss is not None:
+            raise loss  # a lost channel is never "an unreadable count": dispatch serves session_closed
         return None
     return (n - 1) if n >= 2 else None
 

@@ -33,11 +33,11 @@ header#status.idle{border-left-color:var(--amb2)} header#status.off{border-left-
 .agent{font-style:italic}
 main{display:flex;flex-direction:column}
 .col{display:contents}
-#strip{order:2}#trendbox{order:1}#sketchbox{order:3}#spec{order:4}#tablebox{order:5}#agents{order:6}#notes{order:7}#calls{order:8}#msgs{order:9}#keys{order:10}
+#strip{order:2}#trendbox{order:1}#sketchbox{order:3}#spec{order:4}#env{order:4}#tablebox{order:5}#agents{order:6}#notes{order:7}#calls{order:8}#msgs{order:9}#keys{order:10}
 @media (min-width:900px){
 main{display:grid;grid-template-columns:minmax(0,62fr) minmax(360px,38fr);grid-template-areas:"strip strip" "left right";align-items:start}
 #strip{grid-area:strip}.col{display:flex;flex-direction:column;min-width:0}
-#left{grid-area:left}#right{grid-area:right;border-left:1px solid var(--rule)}#keys{grid-column:1/-1}}
+#left{grid-area:left;position:relative}#right{grid-area:right;border-left:1px solid var(--rule)}#keys{grid-column:1/-1}}
 section{border-bottom:1px solid var(--rule);padding:6px 10px;min-width:0}
 h2{font:600 12px/18px var(--sans);margin:0 0 2px;display:flex;justify-content:space-between;gap:8px}
 h2 .r{font-weight:400}
@@ -106,6 +106,32 @@ kbd{font:11px var(--mono);border:1px solid var(--rule);padding:0 3px;border-radi
 a.rr{color:var(--ink);text-decoration:none}.rr>span{overflow:hidden;text-overflow:ellipsis}.rr.hd{color:var(--dim);border-bottom:1px solid var(--rule);font-weight:600}.rr.hd>span{cursor:pointer}
 a.rr:hover,.rr.cur{background:var(--band)}.rr.cur{outline:1px solid var(--accent);outline-offset:-1px}.gh{color:var(--dim);font-weight:600;margin-top:4px}
 #rootp{width:40ch;max-width:100%}.rl{display:flex;gap:8px;align-items:baseline}#tabs{margin:4px 0}.rl .btn{padding:0 5px}
+#abtabs{margin-left:8px}#abtabs .btn{margin-right:2px}
+#abview img{max-width:100%;display:block}#abview .dim{margin:2px 0}
+pre.reply{white-space:pre-wrap;max-height:28em;overflow:auto;font:12px/1.4 var(--mono)}
+#env table{border-collapse:collapse;font-family:var(--mono);font-variant-numeric:tabular-nums;margin:2px 0}#env td,#env th{padding:0 8px 0 0;text-align:right;white-space:nowrap}#env th{color:var(--dim);font-weight:600}
+#env details{margin:2px 0}#env summary{cursor:pointer;font-family:var(--mono)}#env svg{display:block}
+.loud{color:var(--red);font-weight:600}
+#cdiv{display:none;position:absolute;top:0;bottom:0;right:-4px;width:8px;cursor:col-resize;z-index:4;touch-action:none}
+#cdiv::after{content:"";position:absolute;left:3px;top:0;bottom:0;border-left:2px solid transparent}#cdiv:hover::after{border-left-color:var(--dim)}
+@media (min-width:900px){#cdiv{display:block}}
+.grip{height:8px;cursor:ns-resize;touch-action:none;position:relative}
+.grip::after{content:"";position:absolute;left:35%;right:35%;top:3px;border-top:2px solid var(--rule)}.grip:hover::after{border-top-color:var(--dim)}
+#box[hidden]+#bgrip{display:none}
+section[data-sized]{overflow:auto}
+section[data-sized]>.grip{position:sticky;bottom:-6px;background:var(--bg)}
+section[data-sized]>h2{position:sticky;top:-6px;margin-top:-6px;padding-top:6px;background:var(--bg);z-index:1}
+h2[tabindex]{cursor:pointer;justify-content:flex-start;user-select:none}
+h2[tabindex] .r{margin-left:auto}
+h2[tabindex]::before{content:"BE";flex:none;width:1.3em;color:var(--dim)}
+section[data-folded]>h2[tabindex]::before{content:"B8"}
+h2[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+section[data-folded]>*:not(h2){display:none}
+section[data-folded]{max-height:none!important;overflow:visible}
+#scale{margin:4px 0 0 6px;pointer-events:none;font:11px/14px var(--mono);color:var(--dim)}      /* in normal flow under the drawing, never over it */
+#box[hidden]~#scale{display:none}
+#sbar{display:inline-block;height:6px;border:1px solid var(--ink);border-top:0;vertical-align:bottom}
+#slab{margin-left:6px;color:var(--ink)}
 .s-active{color:var(--green)}.s-ended{color:var(--dim)}.s-timeout,.s-killed{color:var(--amb-ink)}.s-failed{color:var(--red)}
 </style>
 </head>
@@ -129,14 +155,19 @@ a.rr:hover,.rr.cur{background:var(--band)}.rr.cur{outline:1px solid var(--accent
   <div class="col" id="left">
     <section id="trendbox"><div id="trend"></div></section>
     <section id="sketchbox">
-      <div class="cap"><span class="what" id="caption"></span><span id="pnglink"></span></div>
+      <div class="cap"><span class="what" id="caption"></span><span id="pnglink"></span><span id="abtabs"></span></div>
       <div id="box" tabindex="0" aria-label="layout; Ctrl+wheel or + - to zoom, drag to pan, 0 or double-click to reset"><span id="zoomhint"></span><span id="zbtn"><button class="btn" id="zin" title="zoom in">+</button><button class="btn" id="zout" title="zoom out">-</button></span><div id="tip" hidden></div></div>
+      <div class="grip" id="bgrip" title="drag: drawing height; double-click: reset"></div>
+      <div id="scale" hidden><span id="sbar"></span><span id="slab"></span><div id="slen"></div></div>
+      <div id="abview" hidden></div>
       <div id="sketchnote"><span id="raycap"></span><span id="legend"></span></div>
     </section>
     <section id="tablebox"><div class="sum" id="dsum"></div><table id="lens"><thead></thead><tbody></tbody></table></section>
+    <div id="cdiv" role="separator" aria-orientation="vertical" title="drag: column width; double-click: reset"></div>
   </div>
   <div class="col" id="right">
     <section id="spec"></section>
+    <section id="env" hidden></section>
     <section id="agents"></section>
     <section id="notes"></section>
     <section id="calls"></section>
@@ -148,9 +179,11 @@ a.rr:hover,.rr.cur{background:var(--band)}.rr.cur{outline:1px solid var(--accent
 "use strict";
 try{ if(localStorage.getItem("rv-theme") === "dark") document.documentElement.dataset.theme = "dark"; }catch(e){}
 const SVGNS = document.getElementById("nsprobe").namespaceURI;
+let abTab = "layout", abGen = 0;
 let S = null, L = null, lensKey = "", gen = 0, sel = null, stripSel, rankOpen = false, rankCur = 0, pngView = false, pinNotes = null;
 let stEtag = null, lastN = null, picked = new Set(), hover = new Set(), fails = 0, offlineSince = null, recvAt = 0, hoverPt = null;
 const cache = {};
+const UI = {cols: null, boxH: null, sec: {}, fold: {}};      // the resize and fold settings (see the block after wireBox)
 let RUN = new URLSearchParams(location.search).get("run"), Qs = new URLSearchParams(location.search).get("q") || "", Ss = new URLSearchParams(location.search).get("s") || "", Ts = new URLSearchParams(location.search).get("t") || "";
 if(Ts !== "live" && Ts !== "past") Ts = "";
 let stopped = false, gone = false, listMode = false, RUNS = null, cur = 0, vis = [], cur_el = null, rootsGen = 0, tm = null;
@@ -166,7 +199,7 @@ const mmss = s => { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + 
 const age = s => { s = Math.max(0, Math.round(s)); return s < 90 ? s + " s" : Math.round(s / 60) + " min"; };
 const hms = ts => { const d = new Date(typeof ts === "number" ? ts * 1000 : ts); return isNaN(d) ? "" : [d.getHours(), d.getMinutes(), d.getSeconds()].map(x => pad(x, 2)).join(":"); };
 const hm = t => hms(t).slice(0, 5);
-const sci = v => Number(v).toExponential(2), f3 = v => Number(v).toFixed(3), sig4 = v => String(Number(Number(v).toPrecision(4)));
+const sci = v => Number(v).toExponential(2), f3 = v => { const s = Number(v).toFixed(3); return s === "-0.000" ? "0.000" : s; }, sig4 = v => String(Number(Number(v).toPrecision(4))), sig3 = v => String(Number(Number(v).toPrecision(3)));
 const num = (v, d) => v === "inf" ? "Infinity" : v === "-inf" ? "-Infinity" : Number(v).toFixed(d);
 const fmtR = v => (v === "inf" || v === "-inf") ? "Infinity" : Math.abs(v) < 1e4 ? Number(v).toFixed(4) : Number(v).toExponential(3);
 const tag = c => (S.run.n_designs == 1 ? "" : c.design + " ") + "#" + pad(c["seq"], 3);      // the design in front of the number when there are several
@@ -211,6 +244,8 @@ function render(){
   ensureLens(); recheckPng();
   block("spec", sel ? null : (curCand() ? curCand().metrics : null), renderSpec);       // follow mode only: a log row that lands after the lens fetch fills the numbers (a pinned candidate keeps its numbers)
   block("notes", [notesFor(), notesCand()], renderNotes);
+  block("abtabs", tabsKey(), renderTabs);
+  block("env", S.thermal || null, renderEnv);
 }
 
 /* ---------------- status block */
@@ -375,7 +410,7 @@ function renderRank(){
 }
 function pinRank(i){ const r = S.ranked[i]; rankOpen = false; select(r.id); }
 function select(id){
-  sel = id; pngView = false; pngErr = null; view = null; rankOpen = false; lensKey = "";
+  sel = id; abTab = "layout"; pngView = false; pngErr = null; view = null; rankOpen = false; lensKey = "";
   pinNotes = id ? {n: S.notes, u: S.now.unanswered} : null;
   ["strip", "rank", "trend", "notes"].forEach(k => delete cache[k]);
   render();
@@ -417,7 +452,7 @@ async function recheckPng(){              // a PNG re-rendered under the same id
 function curCand(){ return L && L.cand ? cand(L.cand) : null; }
 function renderLens(){
   if(L && L.surfaces){ if(lastN != null && lastN !== L.surfaces.length) picked.clear(); lastN = L.surfaces.length; }   // cleared when the surface count changes
-  renderCaption(); drawBox(); renderSpec(); renderTable(); renderNotes();
+  renderCaption(); drawBox(); renderSpec(); renderTable(); renderNotes(); block("abtabs", tabsKey(), renderTabs);
 }
 function renderCaption(){
   const cap = clear($("caption")), pl = clear($("pnglink"));
@@ -438,16 +473,16 @@ function renderCaption(){
 /* ---------------- layout box: zoom, pick, PNG view  */
 let view = null, home = null, img = null, pngErr = null;      // pngErr: the png_id whose load failed; held until the user clicks retry (no timer)
 const box = $("box");
-function boxSize(){ return [box.clientWidth || 600, narrow() ? 220 : 300]; }
+function boxSize(){ return [box.clientWidth || 600, UI.boxH || (narrow() ? 220 : 300)]; }
 function fitRect(bx){
   const [W, Hc] = boxSize();
   let [x0, y0, w, h] = [bx[0] - bx[2] * 0.05, bx[1] - bx[3] * 0.05, bx[2] * 1.1, bx[3] * 1.1];
-  const H = Math.min(Hc, Math.ceil(W * h / w)), a = W / H;
+  const H = UI.boxH ? Hc : Math.min(Hc, Math.ceil(W * h / w)), a = W / H;      // a height the user dragged is the box height, the lens centred in it
   if(w / h < a){ const nw = h * a; x0 -= (nw - w) / 2; w = nw; } else { const nh = w / a; y0 -= (nh - h) / 2; h = nh; }
   return {x: x0, y: y0, w, h, W, H};
 }
 function resetView(){ if(home){ view = Object.assign({}, home); drawBox(); } }
-function setPng(on){ pngView = on; pngErr = null; view = null; renderCaption(); drawBox(); }
+function setPng(on){ pngView = on; pngErr = null; view = null; if(on && abTab !== "layout"){ abTab = "layout"; block("abtabs", tabsKey(), renderTabs); } renderCaption(); drawBox(); }      // the PNG shows in #box, which a figure tab hides
 function zoomText(){ const z = home.w / view.w; return z > 1.01 ? z.toFixed(1) + "x  0 resets" : ""; }
 function surfRow(n){ return L && L.surfaces ? L.surfaces[n] : null; }
 function tipText(n){ const s = surfRow(n); if(s && n === 0 && s.thickness === "inf") return "S0 object, not drawn"; return s ? "S" + n + "  R " + fmtR(s.radius) + "  T " + num(s.thickness, 4) + (s.glass ? "  " + s.glass : "") : ""; }
@@ -460,6 +495,7 @@ function setHover(set, text){
 function clearBox(){ Array.from(box.querySelectorAll("svg,div.msgbox")).forEach(n => n.remove()); }
 function drawBox(){
   clearBox();
+  $("scale").hidden = true;      // shown again only by a drawn sketch
   const hint = $("zoomhint");
   if(!L){ return; }
   if(pngView){
@@ -528,7 +564,7 @@ function drawBox(){
   for(const f of K.profiles) hit(path(f.pts), String(f.surf), "path", {});
   if(K.stop) for(const b of K.stop.bars) hit(null, String(K.stop.surf), "line", {x1: K.stop.z, x2: K.stop.z, y1: -b[0], y2: -b[1]});
   hit(null, String(K.image.surf), "line", {x1: K.image.z, x2: K.image.z, y1: -K.image.h, y2: K.image.h});
-  box.append(svg); hint.textContent = zoomText();
+  box.append(svg); hint.textContent = zoomText(); paintScale(K);
   const rc = $("raycap");
   rc.textContent = K.caption || "";
   rc.title = R && R.ok ? "paraxial EFL " + R.ray_check.efl.toFixed(6) + "  entrance pupil " + R.ray_check.epp.toFixed(6) + "\n" + Object.entries(R.glass_used).map(e => e[0] + ": " + e[1]).join("\n") : "";
@@ -574,6 +610,114 @@ function zoomAt(f, px, py){
   $("zin").onclick = () => zoomAt(1.2, home.W / 2, home.H / 2);
   $("zout").onclick = () => zoomAt(1 / 1.2, home.W / 2, home.H / 2);
 })();
+/* ---------------- resize, fold and the scale bar (0.2.7). The settings live in localStorage (per port), every access in a try. */
+const SECS = ["spec", "env", "agents", "notes", "calls", "msgs"], COLMIN = 320, BOXMIN = 150, BOXMAX = 1200, SECMIN = 60, SECMAX = 5000;
+const clampN = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+function lsGet(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } }
+function lsSet(k, v){ try{ if(v == null) localStorage.removeItem(k); else localStorage.setItem(k, String(v)); }catch(e){} }
+const numOf = s => { const v = s == null || s === "" ? NaN : Number(s); return isFinite(v) ? v : null; };
+function loadUI(){
+  const c = numOf(lsGet("rv-cols")), b = numOf(lsGet("rv-boxh"));
+  UI.cols = c == null ? null : Math.max(COLMIN, Math.round(c));
+  UI.boxH = b == null ? null : clampN(Math.round(b), BOXMIN, BOXMAX);
+  for(const id of SECS){
+    const h = numOf(lsGet("rv-sec-" + id));
+    if(h == null) delete UI.sec[id]; else UI.sec[id] = clampN(Math.round(h), SECMIN, SECMAX);
+    UI.fold[id] = lsGet("rv-fold-" + id) === "1";
+  }
+}
+function startDrag(e, axis, v0, move, end){      // the listeners sit on document: a poll that rebuilds the handle mid-drag does not stop the drag
+  const x0 = e.clientX, y0 = e.clientY; let moved = false;
+  const mv = ev => { moved = true; move(v0 + (axis === "x" ? ev.clientX - x0 : ev.clientY - y0)); };
+  const up = () => { document.removeEventListener("pointermove", mv); document.removeEventListener("pointerup", up); document.removeEventListener("pointercancel", up); end(moved); };
+  document.addEventListener("pointermove", mv); document.addEventListener("pointerup", up); document.addEventListener("pointercancel", up);
+  if(e.preventDefault) e.preventDefault();
+}
+function relayout(){ delete cache.trend; view = null; if(S && S.run){ if(box.hidden) render(); else { drawBox(); render(); } } }      // as the window resize does
+
+/* column divider, 900 px and wider (the handle is display:none below) */
+const colsFit = (lw, mw) => clampN(Math.round(lw), COLMIN, Math.max(COLMIN, mw - COLMIN));
+function applyCols(){
+  const m = $("main");
+  if(UI.cols == null || narrow()){ m.style.gridTemplateColumns = ""; return; }
+  m.style.gridTemplateColumns = "minmax(0," + colsFit(UI.cols, m.clientWidth || 1400) + "px) minmax(" + COLMIN + "px,1fr)";
+}
+function setCols(px, commit){
+  UI.cols = px == null ? null : colsFit(px, $("main").clientWidth || 1400); applyCols();
+  if(commit){ lsSet("rv-cols", UI.cols); relayout(); }
+}
+$("cdiv").onpointerdown = e => { if(e.button || narrow()) return; startDrag(e, "x", $("left").offsetWidth, v => setCols(v, false), m => { if(m) setCols(UI.cols, true); }); };
+$("cdiv").ondblclick = () => { if(!narrow()) setCols(null, true); };
+
+/* drawing height: the handle is a sibling of #box, so the pan, pick and double-click handlers of #box never see it */
+function setBoxH(h, commit){
+  UI.boxH = h == null ? null : clampN(Math.round(h), BOXMIN, BOXMAX);
+  box.style.height = !commit && UI.boxH != null ? UI.boxH + "px" : "";      // feedback while dragging; the redraw sets the real height
+  if(commit){ lsSet("rv-boxh", UI.boxH); view = null; drawBox(); }
+}
+$("bgrip").onpointerdown = e => { if(e.button) return; startDrag(e, "y", box.offsetHeight || boxSize()[1], v => setBoxH(v, false), m => { if(m) setBoxH(UI.boxH, true); }); };
+$("bgrip").ondblclick = () => setBoxH(null, true);
+
+/* right-column sections: height, fold. The <section> persists; the renderers rebuild its content, then call secUI. */
+const HDR = {}, FOC = {};
+function clearSec(id){ const a = document.activeElement; FOC[id] = !!(a && a.dataset && a.dataset.sec === id); return clear($(id)); }
+const inCtl = t => !!(t && t.closest && t.closest("button,a,input,select,textarea,summary,.r"));      // a control inside the header never folds it
+function secStyle(id){
+  const bx = $(id), h = UI.sec[id];
+  bx.style.maxHeight = h ? h + "px" : "";
+  if(h) bx.dataset.sized = "1"; else delete bx.dataset.sized;
+}
+function foldApply(id){
+  const bx = $(id), h = HDR[id], f = !!(h && UI.fold[id]);
+  if(f) bx.dataset.folded = "1"; else delete bx.dataset.folded;
+  if(h) h.setAttribute("aria-expanded", f ? "false" : "true");
+}
+function foldSec(id){ UI.fold[id] = !UI.fold[id]; lsSet("rv-fold-" + id, UI.fold[id] ? "1" : null); foldApply(id); }
+function setSecH(id, h, commit){
+  if(h == null) delete UI.sec[id]; else UI.sec[id] = clampN(Math.round(h), SECMIN, SECMAX);
+  secStyle(id);
+  if(commit) lsSet("rv-sec-" + id, UI.sec[id]);
+}
+function secGrip(id){
+  const g = el("div", "grip"); g.title = "drag: section height; double-click: natural height";
+  g.onpointerdown = e => { if(e.button) return; startDrag(e, "y", $(id).offsetHeight || 0, v => setSecH(id, v, false), m => { if(m && UI.sec[id] != null) setSecH(id, UI.sec[id], true); }); };
+  g.ondblclick = () => setSecH(id, null, true);
+  return g;
+}
+function secUI(id, h){      // h: the section's h2, or null when it has none (no fold then)
+  const bx = $(id);
+  secStyle(id); HDR[id] = h;
+  if(h){
+    h.tabIndex = 0; h.dataset.sec = id; h.setAttribute("role", "button");
+    h.onclick = e => { if(!inCtl(e.target)) foldSec(id); };
+    h.onkeydown = e => { if(e.target === h && (e.key === "Enter" || e.key === " ")){ e.preventDefault(); e.stopPropagation(); foldSec(id); } };
+    if(FOC[id]){ FOC[id] = false; try{ h.focus({preventScroll: true}); }catch(e){} }      // the rebuilt header keeps the keyboard focus
+  }
+  foldApply(id);
+  bx.append(secGrip(id));
+}
+
+/* scale bar: the smallest 1-2-5 length whose bar is at least 60 px (so never over 150 px) */
+function niceBar(ppu){
+  const e0 = Math.floor(Math.log10(60 / ppu));      // a ppu that is zero, negative or not a number gives no length at all
+  for(let i = -1; i <= 1; i++) for(const m of [1, 2, 5, 10]){ const v = m * Math.pow(10, e0 + i); if(v * ppu >= 60 - 1e-9) return {u: v, px: v * ppu}; }
+  return null;
+}
+const fmtLen = v => String(Number(v.toPrecision(12)));      // 0.000005, not 0.0000049999999999999996
+const UNITS = {MM: "mm", CM: "cm", IN: "in", M: "m"};
+function paintScale(K){
+  const sc = $("scale"), dv = L.derived, bar = dv && dv.folded ? null : niceBar(home.W / view.w);      // drawBox calls this for a drawn sketch only: never the PNG view, never a sketch that is not drawable
+  if(!bar){ sc.hidden = true; return; }
+  const u = UNITS[String(L.system && L.system.units).toUpperCase()] || "", sp = u ? " " + u : "";
+  const vz = n => { const f = K.profiles.find(p => p.surf === n), v = f && f.pts.find(p => p[1] === 0); return v ? v[0] : null; };      // a face's vertex: its y = 0 point
+  const els = K.elements; let txt = "";
+  if(els.length){ const a = els[0].surfs[0], b = els[els.length - 1].surfs[1], za = vz(a), zb = vz(b); if(za != null && zb != null) txt = "lens " + f3(zb - za) + sp + " (S" + a + "-S" + b + ")"; }
+  if(dv && dv.track != null) txt += (txt ? ", " : "") + "track " + f3(dv.track) + sp;
+  $("sbar").style.width = Math.round(bar.px) + "px";
+  $("slab").textContent = fmtLen(bar.u) + (u ? " " + u : " units");
+  $("slen").textContent = txt; $("slen").hidden = !txt; sc.hidden = false;
+}
+
 function pick(set, scroll){
   picked = set; applyRows(); drawBox();
   if(scroll && set.size){ const r = document.querySelector('#lens tbody tr[data-surface="' + Math.min(...set) + '"]'); if(r) r.scrollIntoView({block: "nearest"}); }
@@ -584,9 +728,139 @@ function applyRows(){
   document.querySelectorAll("#lens tbody tr").forEach(r => { const n = +r.dataset.surface; r.classList.toggle("pick", picked.has(n)); r.classList.toggle("hov", hover.has(n) && !picked.has(n)); });
 }
 
+/* ---------------- aberration tabs: the figures an aberration reviewer drew for this lens */
+function reviewOf(c){      // the candidate's own review, else the nearest same-lens mate's (ties to the lower seq)
+  if(!S || !S.reviews || !c || (L && L.is_trail)) return null;
+  if(S.reviews[c.id]) return {id: c.id, r: S.reviews[c.id]};
+  let b = null;
+  for(const o of cands()) if(o.group === c.group && S.reviews[o.id]){
+    const d = Math.abs(o["seq"] - c["seq"]);
+    if(!b || d < b.d || (d === b.d && o["seq"] < b.s)) b = {d, s: o["seq"], id: o.id};
+  }
+  return b ? {id: b.id, r: S.reviews[b.id]} : null;
+}
+function tabsKey(){ const c = curCand(); return [S.reviews || null, c && c.id, abTab]; }
+const TABS = [["layout", "Layout"], ["fan", "Ray fan"], ["fcd", "Field curv/dist"]];
+function renderTabs(){
+  const tb = clear($("abtabs")), av = clear($("abview")), c = L ? curCand() : null, rv = c ? reviewOf(c) : null;
+  const my = ++abGen;
+  if(!rv || (abTab !== "layout" && !rv.r[abTab])) abTab = "layout";
+  const fig = rv && abTab !== "layout" ? abTab : null;
+  const wasHidden = $("box").hidden;
+  $("box").hidden = !!fig; $("sketchnote").hidden = !!fig; av.hidden = !fig;
+  if(wasHidden && !fig){ view = null; drawBox(); }      // back to the sketch: size it now, a hidden box has no width
+  if(!rv) return;
+  for(const [k, label] of TABS){
+    if(k !== "layout" && !rv.r[k]) continue;
+    const b = el("button", "btn" + (abTab === k ? " on" : ""), label);
+    b.onclick = () => { abTab = k; delete cache.abtabs; render(); };
+    tb.append(b);
+  }
+  if(!fig) return;
+  const one = rv.r[fig], rc = cand(rv.id), tab = abTab, urlOf = name => api("/png?id=" + encodeURIComponent(rv.id) + "&f=" + encodeURIComponent(name));   // every URL names the reviewed id, never the shown one
+  av.append(el("div", "dim", one.dir + (rv.id !== c.id && rc ? " of " + tag(rc) + " (same lens)" : "")));
+  const reply = one.files.find(n => n.endsWith(".md"));
+  for(const name of one.files){
+    if(name.endsWith(".md")) continue;
+    const im = el("img"); im.src = urlOf(name); im.alt = name;
+    av.append(im, el("div", "dim", name));
+  }
+  const pre = el("pre", "reply", reply ? "" : "no reply file in " + one.dir);
+  av.append(pre);
+  if(reply) fetch(urlOf(reply), {cache: "no-store"}).then(r => { if(!r.ok) throw new Error(r.status); return r.text(); }).then(t => { if(my === abGen && abTab === tab) pre.textContent = t; }, () => { if(my === abGen && abTab === tab) pre.textContent = "reply not readable yet"; });      // textContent only; a late answer for another candidate or tab changes nothing
+}
+
+/* ---------------- env panel: the newest thermal calls the run logged */
+const yn = v => v == null ? "–" : v ? "yes" : "no", dash = (v, f) => v == null ? "–" : f ? f(v) : String(v);
+function sparkline(t){      // focus shift against temperature, the nominal temperature ticked; at least two points
+  const u = t.units || {}, pts = (t.rows || []).filter(r => r.config !== 1 && typeof r.focus_shift === "number" && typeof r.t_c === "number").sort((a, b) => a.t_c - b.t_c);
+  if(pts.length < 2) return null;
+  const W = 160, H = 32, t0 = pts[0].t_c, t1 = pts[pts.length - 1].t_c, ys = pts.map(r => r.focus_shift), lo = Math.min(...ys), hi = Math.max(...ys);
+  const X = v => 2 + (v - t0) / ((t1 - t0) || 1) * (W - 4), Y = v => H - 2 - (v - lo) / ((hi - lo) || 1) * (H - 4);
+  const svg = sv("svg", {width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img"});
+  svg.append(sv("title", {}, "focus shift against temperature"));
+  if(typeof t.nominal_c === "number" && t.nominal_c >= t0 && t.nominal_c <= t1) svg.append(sv("line", {x1: X(t.nominal_c), x2: X(t.nominal_c), y1: H - 8, y2: H, stroke: "var(--dim)"}));
+  svg.append(sv("polyline", {points: pts.map(r => X(r.t_c).toFixed(1) + "," + Y(r.focus_shift).toFixed(1)).join(" "), fill: "none", stroke: "var(--accent)", "stroke-width": 1.5}));
+  return [svg, el("div", "dim", t0 + " .. " + t1 + " C, " + f3(lo) + " .. " + f3(hi) + (u.length ? " " + u.length : ""))];
+}
+function envEntry(t, open){
+  const d = el("details"); d.open = !!open;
+  d.append(el("summary", "", "#" + t["seq"] + " " + t.mode + " " + t.status + (t.base && t.base !== "?" ? "  " + t.base : "")));
+  if(t.readable === false){ d.append(el("div", "dim", "result cut in the log; not readable")); return d; }
+  const line = (txt, cls) => d.append(el("div", cls || "", txt)), u = t.units || {}, len = u.length || "", H = t.housing;
+  if(t.restored === false){ const b = el("div", "loud", "LENS NOT RESTORED"); b.append(el("div", "", dash(t.recovery))); d.append(b); }
+  if(t.status !== "ok") line(dash(t.error_family || t.family) + " / " + dash(t.reason) + ": " + dash(t.error));
+  if(H){
+    line(dash(H.statement));
+    line("TCE " + dash(H.tce) + " " + dash(H.unit, x => x) + " (" + dash(H.source) + ")");
+    for(const k of Object.keys(H.overrides || {})) line("override S" + k + ": " + H.overrides[k]);
+  }
+  const rows = t.rows, W = t.worst, rf = t.refocus;
+  if(rows && rows.length){
+    const tb = el("table"), hd = el("tr");
+    ["T C", "focus shift " + len, "EFL", "worst RMS waves", "field"].concat(rf ? ["refocused"] : []).forEach(h => hd.append(el("th", "", h)));
+    tb.append(hd);
+    for(const r of rows){
+      const tr = el("tr"), tc = el("td", "", dash(r.t_c));
+      if(r.config === 1) tc.append(el("span", "dim", " "), el("span", "dim", "nom"));      // by config, never by temperature: two rows can share one
+      const w = Array.isArray(r.rms_wavefront) ? r.rms_wavefront : [], fi = w.length ? w.indexOf(Math.max(...w)) + 1 : null, rr = Array.isArray(r.rms_wavefront_refocused) ? r.rms_wavefront_refocused : null;
+      tr.append(tc, el("td", "", dash(r.focus_shift, f3)), el("td", "", dash(r.efl, f3)), el("td", "", dash(r.worst_rms, f3)), el("td", "", dash(fi)));
+      if(rf) tr.append(el("td", "", rr && rr.length ? f3(Math.max(...rr)) : "–"));
+      tb.append(tr);
+    }
+    d.append(tb);
+    if(W) line("worst " + dash(W.rms_wavefront, f3) + " waves at " + dash(W.t_c) + " C, field " + dash(W.field));
+    const sp = sparkline(t); if(sp) d.append(sp[0], sp[1]);
+  }
+  if(rf){
+    line(dash(rf.method) + ", travel " + dash(rf.travel_mm, f3) + " " + (rf.unit || "mm"));      // 0.2.7: the key names its unit; an older trail file may carry its own unit key
+    if(W && W.rms_wavefront_refocused != null) line("worst fixed " + dash(W.rms_wavefront, f3) + ", refocused " + f3(W.rms_wavefront_refocused));
+  }
+  if(t.focus_table && t.focus_table.length){
+    const ft = el("table"), hd = el("tr");
+    ["config", "T", "gap " + ((rf && rf.unit) || len), "housing gap", "delta"].forEach(h => hd.append(el("th", "", h))); ft.append(hd);
+    for(const r of t.focus_table){ const tr = el("tr"); [r.config, r.temperature_c, dash(r.gap, f3), dash(r.housing_gap, f3), dash(r.refocus_gap_delta, f3)].forEach(x => tr.append(el("td", "", dash(x)))); ft.append(tr); }
+    d.append(ft); line("These image planes exist only in this table, not in the lens.", "dim");
+  }
+  if(t.status === "ok"){
+    if(t.mode === "analyze" || t.design_untouched != null) line("design untouched: " + yn(t.design_untouched));
+    if(t.mode === "optimize"){
+      line("restored: " + yn(t.restored) + ", prescription changed: " + yn(t.prescription_changed));
+      if(t.merit_before != null) line("merit " + sig3(t.merit_before) + " -> " + dash(t.merit_after, sig3));
+      if(t.merit_note) line(t.merit_note, "dim");
+    }
+  }
+  if(t.warning) line(String(t.warning), "dim");
+  if(t.nominal_check) line("nominal check: " + (t.nominal_check.ok ? "ok" : "FAILED"));
+  const gm = t.glass_td_missing;
+  if(Array.isArray(gm) && gm.length) line("no thermal index data: " + gm.map(g => "S" + g.surface + " " + g.glass).join(", ") + "; these numbers are optimistic", "loud");
+  else if(gm === null) line("glass thermal data not checked (" + dash(t.glass_td_reason) + ")");
+  return d;
+}
+function renderEnv(th){
+  const bx = clearSec("env");
+  bx.hidden = !th;
+  if(!th) return;
+  const h2 = el("h2", "", "Thermal calls" + (th.n > th.calls.length ? " (newest 10 of " + th.n + ")" : ""));
+  bx.append(h2);
+  th.calls.forEach((t, i) => {
+    let d;
+    try { d = envEntry(t, i === 0); }      // the entry is built apart from the panel, so a throw leaves nothing half drawn
+    catch(e){
+      d = el("details"); d.open = i === 0;
+      let head = "entry " + (i + 1);
+      try { head = "#" + t["seq"] + " " + t.mode + " " + t.status + (t.base && t.base !== "?" ? "  " + t.base : ""); } catch(e2){}
+      d.append(el("summary", "", head), el("div", "dim", "entry not readable"));
+    }
+    bx.append(d);
+  });
+  bx.append(el("div", "foot", "Thermal numbers are not expert verified."));
+  secUI("env", h2);
+}
+
 /* ---------------- lens specification block */
 function renderSpec(){
-  const bx = clear($("spec"));
+  const bx = clearSec("spec");
   if(!L){ return; }
   const sy = L.system, dv = L.derived, c = curCand(), M = c ? c.metrics : null;
   const t = el("table"); bx.append(t);
@@ -620,6 +894,7 @@ function renderSpec(){
     row(k("merit"), val(M.merit ? sci(M.merit.v) : null, M.merit && "#" + M.merit["seq"], M.merit), k("Stop"), el("td", "num", stopTxt));
   } else { const e = wide(el("td", "dim", "engine numbers: see status line")); row(k("EFL, F/#, Strehl, merit"), e); }
   bx.append(el("div", "foot", "zmx = read from the lens file   calc = viewer arithmetic   #n = tool-log row (this save only)"));
+  secUI("spec", null);
 }
 
 /* ---------------- lens table + diff */
@@ -659,7 +934,7 @@ function renderTable(){
 function notesCand(){ const c = sel ? cand(sel) : (curCand() || (cands().length ? cands()[cands().length - 1] : null)); return c ? c.id : null; }
 function notesFor(){ const id = notesCand(), src = sel && pinNotes ? pinNotes : {n: S.notes, u: S.now.unanswered}; return {list: (src.n || {})[id] || [], u: src.u}; }
 function renderNotes(){
-  const bx = clear($("notes")), cid = notesCand(), nf = notesFor();
+  const bx = clearSec("notes"), cid = notesCand(), nf = notesFor();
   if(!cid){ return; }
   const c = cand(cid), h = el("h2");
   h.append(el("span", "", "Notes for " + (c ? tag(c) : cid)), el("span", "r" + (nf.u ? " red" : " dim"), nf.u + " findings unanswered in run"));
@@ -680,12 +955,13 @@ function renderNotes(){
     for(const a of n.answers) d.append(el("div", "ans", "-> " + a.kind + " in #" + pad(a["seq"], 3) + ": “" + a.reason + "”"));
     bx.append(d);
   }
+  secUI("notes", h);
 }
 
 /* ---------------- agents, calls, messages */
 function renderAgents(){
-  const bx = clear($("agents")), A = S.agents;
-  if(A == null){ bx.append(el("h2", "", "Agents"), el("div", "dim", "Agent activity needs the session transcript")); return; }
+  const bx = clearSec("agents"), A = S.agents;
+  if(A == null){ const h0 = el("h2", "", "Agents"); bx.append(h0, el("div", "dim", "Agent activity needs the session transcript")); secUI("agents", h0); return; }
   const past = S.run.past, st = a => a.state === "running" && past ? "unfinished" : a.state;      // a dispatch still running in a past run never finished
   const disp = A.filter(a => !a.reuse), run = A.filter(a => st(a) === "running").length, ref = A.filter(a => a.state === "REFUSED").length;
   const h = el("h2"); h.append(el("span", "", "Agents"), el("span", "r dim", disp.length + " dispatched, " + run + " running" + (ref ? ", " : "")));
@@ -702,9 +978,10 @@ function renderAgents(){
     r.append(el("span", "c" + (a.state === "REFUSED" ? " red" : ""), line));
     bx.append(r);
   }
+  secUI("agents", h);
 }
 function renderLists(){
-  const cb = clear($("calls"));
+  const cb = clearSec("calls");
   const h = el("h2"); h.append(el("span", "", "Calls (" + (S.run.n_calls > S.calls.length ? "last " + S.calls.length + " of " + S.run.n_calls : S.calls.length) + ")"), el("span", "r dim", "main / sub by dispatch window")); cb.append(h);
   for(const c of S.calls){
     const r = el("div", "call"), bad = c.status !== "ok";
@@ -712,10 +989,12 @@ function renderLists(){
              el("span", bad ? "red" : "", bad ? c.status.toUpperCase() + " " + c.family : c.status_txt), el("span", "du dim", c.dur != null ? c.dur.toFixed(1) + " s" : ""));
     r.append(el("span", "a", c.args)); cb.append(r);
   }
-  const ab = clear($("msgs"));
-  ab.append(el("h2", "", "Agent messages (" + S.messages.length + ")"));
+  secUI("calls", h);
+  const ab = clearSec("msgs"), h3 = el("h2", "", "Agent messages (" + S.messages.length + ")");
+  ab.append(h3);
   if(!S.messages.length) ab.append(el("div", "dim", "No agent transcript found (looked in cc-config/projects and events.jsonl). For an interactive session pass --transcript <file>."));
   for(const m of S.messages){ const d = el("div", "msg"); d.append(el("span", "t", hms(m.ts)), document.createTextNode("“" + m.text + "”")); ab.append(d); }
+  secUI("msgs", h3);
 }
 
 /* ---------------- run list (browse mode) */
@@ -779,7 +1058,7 @@ function renderList(keep){
     nm.title = n;
     const yr = d && d.getFullYear() === new Date().getFullYear();                      // MM-DD HH:MM this year, YY-MM-DD before
     a.append(el("span", "", d ? (yr ? "" : pad(d.getFullYear() % 100, 2) + "-") + pad(d.getMonth() + 1, 2) + "-" + pad(d.getDate(), 2) + (yr ? " " + hm(r.t0) : "") : "--"),
-      nm, el("span", "", r.saves + (r.best ? "*" : "")), el("span", "", w), el("span", "", r.model || "--"),
+      nm, el("span", r.saves === 0 ? "dim" : "", r.saves === 0 ? "empty" : r.saves + (r.best ? "*" : "")), el("span", "", w), el("span", "", r.model || "--"),
       el("span", "s-" + r.state, r.state === "active" ? "active " + age(R.server_now - r.last) : r.state));
     box.append(a);
     if(i === cur) cur_el = a;
@@ -839,9 +1118,10 @@ addEventListener("keydown", onKey);
 const paintTheme = () => { $("theme").textContent = document.documentElement.dataset.theme === "dark" ? "light" : "dark"; };
 $("theme").onclick = () => { const d = document.documentElement.dataset; if(d.theme === "dark"){ delete d.theme; localStorage.removeItem("rv-theme"); } else { d.theme = "dark"; localStorage.setItem("rv-theme", "dark"); } paintTheme(); };
 paintTheme();
+loadUI(); applyCols();
 $("tlive").onclick = () => setTab("live"); $("tpast").onclick = () => setTab("past"); $("rootgo").onclick = addRoot;
 $("rankbtn").onclick = () => { rankOpen = !rankOpen; rankCur = 0; delete cache.rank; delete cache.strip; if(S) render(); };
-let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { delete cache.trend; view = null; if(S && S.run){ drawBox(); render(); } }, 80); });
+let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { applyCols(); delete cache.trend; view = null; if(S && S.run){ if(!box.hidden) drawBox(); render(); } }, 80); });
 setInterval(() => { if(S && !document.hidden && !stopped){ renderStatus(); const lv = document.querySelector(".chip.live"); if(lv && S.live) lv.lastChild.textContent = "live " + age(nowSec() - S.live.mtime); } }, 1000);
 setInterval(poll, 3000);
 document.addEventListener("visibilitychange", () => { if(!document.hidden) listMode ? loadRuns() : poll(); });

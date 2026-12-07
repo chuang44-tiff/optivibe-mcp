@@ -13,7 +13,9 @@ READ ROUTE. The batch route only: ``"CurrentAndChief"`` OPD on 6 rings x 24 arms
 terms in numpy. Per state that is F x W x 144 rays and no chief ray (the ``own_drop`` composition reads none).
 
 STATES. nominal; each edit row at its non-zero bounds; the focus column at +-h on the back gap; the push columns at
-+-r on Par 1 / Par 2 (decenter) and / or Par 3 / Par 4 (tilt) of the push group's entry CB (2 states per Par). One state at a time, every state restored exactly.
++-r on Par 1 / Par 2 (decenter) and / or Par 3 / Par 4 (tilt) of the push group's entry CB (2 states per Par); with an air gap
+(``airgap=`` the native resolver's ``{surface, travel_mm, nominal_lde}``) the gap's carrier cell at nominal +-travel (2 states). One
+state at a time, every state restored exactly.
 
 THE ROW GATE (locked 1.7, run on every call). For every edit row above 1 % of the native RSS the gauge's composite
 change at each bound is compared with the native sensitivity row; either side off by more than 5 %, or a sign flip,
@@ -398,6 +400,7 @@ class Rig:
         self.undo, self.touched = [], {}
         self.map = None
         self.groups, self.surfaces = [], []
+        self.group_len = {}
         self.back = self.t0 = None
         self.fields, self.waves = [], []
         self.nodes = pupil_nodes()
@@ -480,11 +483,13 @@ class Rig:
     def build_layout(self, groups, surfaces):
         """Every group pair (back to front), then every surface pair (back to front); indices tracked."""
         self.groups, self.surfaces = [tuple(g) for g in groups], list(surfaces)
+        self.group_len = {}
         n0 = int(self.lde.NumberOfSurfaces)
         imap = IndexMap(n0)
         self.map = imap
         for a, b in sorted(self.groups, reverse=True):
-            self.tl.insert_group_pair(self.session, imap.cur[a], imap.cur[b], self.undo)
+            made = self.tl.insert_group_pair(self.session, imap.cur[a], imap.cur[b], self.undo)
+            self.group_len[(a, b)] = float(made["L"])      # the dummy forward cell carries L + t_last, not t_last
             imap.group_pair(imap.cur[a], imap.cur[b], "%d_%d" % (a, b))
             self.check_time()
         for s in sorted(self.surfaces, reverse=True):
@@ -628,6 +633,18 @@ class Rig:
             self.lde.GetSurfaceAt(i).Radius = r0
         return Edit(apply, restore, radius_new=r_new)
 
+    def airgap_carrier(self, k):
+        """The prepared lens's cell that carries the gap behind ORIGINAL surface ``k`` (through every inserted pair)."""
+        return self.map.thickness_carrier(k, self.groups, self.surfaces)
+
+    def carrier_offset(self, k):
+        """What the gap carrier behind ORIGINAL surface ``k`` holds beyond the surface's own gap: the group's ``L`` when
+        ``k`` is a group's last surface (``insert_group_pair`` puts ``L + t_last`` on the forward dummy), else 0."""
+        for a, b in self.groups:
+            if k == b:
+                return self.group_len[(a, b)]
+        return 0.0
+
     def edit_focus(self, dt):
         return Edit(lambda: self.set_thickness(self.back, self.t0 + dt), lambda: self.set_thickness(self.back, self.t0))
 
@@ -762,7 +779,13 @@ def gauge_composite(pack, X):
     """RMS (waves) of the composite under each row of ``X`` (n, K), refocus applied (the gate reads Delta t = X.(k + back_fix)).
 
     Everything numeric is the numeric core's: ``jacobian`` supplies the focus column C[..., 0] and k, ``field_vectors``
-    the vectors, ``composite`` the 4-image symmetry sum (RMS^2, fold and delta0 included)."""
+    the vectors, ``composite`` the 4-image symmetry sum (RMS^2, fold and delta0 included). The RMS^2 is clamped at 0
+    before the square root; ``composite_rms2`` is the same value unclamped."""
+    return np.sqrt(np.maximum(composite_rms2(pack, X), 0.0))
+
+
+def composite_rms2(pack, X):
+    """The composite RMS^2 (waves^2) under each row of ``X``, UNCLAMPED (may be negative: a negative delta0 or fold)."""
     g = _g()
     lp = _loaded(pack)
     _J, _H, k, C = g.jacobian(lp, 1)
@@ -775,7 +798,7 @@ def gauge_composite(pack, X):
         u = np.asarray(g.field_vectors(lp, Xp, order=1))
         dt = np.asarray(Xp) @ (np.asarray(k) + back_fix)
         return u + dt[:, None, None, None] * kcol[None]
-    return np.sqrt(np.maximum(np.asarray(g.composite(lp, np.asarray(X, float), z_fn)), 0.0))
+    return np.asarray(g.composite(lp, np.asarray(X, float), z_fn))
 
 
 def _row_index(pack):
@@ -788,14 +811,16 @@ def row_gate(pack, nominal, native_rss=None):
     ``nominal`` is the native nominal criterion. The numeric core owns the delta0 rule (``delta0``: <= 0.3 % none, <= 5 %
     an RMS^2 offset, also any larger relative gap whose ``|nat^2 - comp^2|`` is <= 2e-4 waves^2; ``gauge_composite_off``
     only when both are over) and the folded share (``folded_share``; its evaluation refuses above 10 %); this gate only
-    reads them."""
+    reads them. The gap is judged on the RAW nominal composite RMS^2 (``composite_rms2``, not the clamped RMS squared:
+    a negative composite is not read as 0). Acquire knows no threshold: ``evaluate`` refuses an admitted offset over 10 %
+    of threshold^2 (``DELTA0_THRESHOLD_FRAC``)."""
     g = _g()
     rows = pack["rows"]
     K = len(rows)
     warnings = []
     x0 = np.zeros((1, K))
     comp0 = float(gauge_composite(pack, x0)[0])
-    delta0, verdict = g.delta0(_loaded(pack), comp0 ** 2)
+    delta0, verdict = g.delta0(_loaded(pack), float(composite_rms2(pack, x0)[0]))   # the RAW RMS^2 (item 2)
     if isinstance(verdict, dict):
         raise _Refuse(verdict.get("error_family") or "gauge_composite_off", verdict.get("message") or "the composite is off")
     rel = abs(comp0 - nominal) / nominal if nominal else float("inf")
@@ -907,13 +932,57 @@ def focus_column(ctx, z0, h=FOCUS_H):
     return None
 
 
-def acquire_pack(session, sens_env, *, push=None, cap_s=None, budget=None, rig_factory=None):
+def airgap_column(ctx, z0, k, t):
+    """``(z_lo, z_hi, nonlinearity)`` of the gap column: the carrier of the gap behind ORIGINAL surface ``k`` at nominal -t / +t
+    (``edit_thickness(k, k, +-t)``: one cell, no adjust), each restored. Nonlinearity is the focus column's form,
+    ``|z_hi + z_lo - 2 z0| / |z_hi - z_lo|`` (None when the two states read alike). An end state that vignettes refuses
+    ``gauge_scope`` / ``airgap_travel_vignettes``."""
+    pair = []
+    for delta in (-t, t):
+        ctx.check_time()
+        e = ctx.edit_thickness(k, k, delta)
+        try:
+            e.apply()
+            pair.append(read_state(ctx))
+        except _Refuse as exc:
+            if exc.reason != "vignetted_node":
+                raise
+            raise _Refuse("gauge_scope", "the air gap behind surface %d vignettes at its travel end (%+g): the travel is too "
+                          "large for the clear aperture; the gauge reads unvignetted wavefronts only" % (k, delta),
+                          reason="airgap_travel_vignettes")
+        finally:
+            e.restore()
+    span = float(np.linalg.norm(pair[1] - pair[0]))
+    curv = float(np.linalg.norm(pair[1] + pair[0] - 2.0 * z0))
+    return pair[0], pair[1], (curv / span if span > 0 else None)
+
+
+def airgap_carrier_guard(rig, airgap):
+    """The carrier's thickness, less its group offset, must be the resolver's ``nominal_lde``; else ``tolerancing_run`` /
+    ``airgap_carrier_mismatch``. Runs before any edit. Returns the carrier index."""
+    from . import _tolerance_layout as tl
+    k = int(airgap["surface"])
+    carrier = rig.airgap_carrier(k)
+    want = float(airgap["nominal_lde"])
+    raw = rig.get_thickness(carrier)
+    offset = rig.carrier_offset(k)
+    have = raw - offset
+    if not (tl._close_lde(have, want) or (_finite(have) and abs(have - want) <= 1e-9 * max(1.0, abs(want)))):
+        raise _Refuse("tolerancing_run", "the air gap behind surface %d resolved to cell %s, whose thickness %r (less the "
+                      "group offset %r) is not the resolver's nominal %r: the gauge would move another gap; nothing was "
+                      "changed" % (k, carrier, raw, offset, want), reason="airgap_carrier_mismatch")
+    return carrier
+
+
+def acquire_pack(session, sens_env, *, push=None, cap_s=None, budget=None, rig_factory=None, airgap=None):
     """Acquire one ``wfd_pack v1`` for the loaded lens, or return a refusal dict (``ok: False``). Never raises.
 
     ``sens_env`` is the inner sensitivity envelope (rows, nominal criterion, run summary). ``push`` is None for
     refocus-only, else ``{"group", "a", "b", "decenter_mm", "pars"}`` of the resolved ``cb_group`` (``decenter_mm`` is None for
     a tilt-only push; ``pars`` is the resolver's ``{par: range}`` and the one source of the columns). ``budget`` is the wizard
-    budget (TWAV and the COMP bounds are read from it; spec 1.8 has no such parameter and needs one).
+    budget (TWAV and the COMP bounds are read from it; spec 1.8 has no such parameter and needs one). ``airgap`` is None, or the
+    native resolver's ``{surface, travel_mm, nominal_lde, ...}`` (symmetric travel): the pack then gains ``columns.airgap``,
+    ``limits.airgap``, ``airgap`` and each row's ``gap_move``; without it none of those keys exists.
     """
     t_total = time.monotonic()
     rig = None
@@ -938,7 +1007,7 @@ def acquire_pack(session, sens_env, *, push=None, cap_s=None, budget=None, rig_f
         rig.snapshot()
         body, failure = None, None
         try:
-            body = _walk(rig, rows, layout, push, reads, comp, fields, waves, sens_env, float(nominal), budget)
+            body = _walk(rig, rows, layout, push, reads, comp, fields, waves, sens_env, float(nominal), budget, airgap)
         except BaseException as exc:  # noqa: BLE001 -- held until the teardown has run; re-dispatched below
             failure = exc
         td = rig.teardown()
@@ -966,16 +1035,21 @@ def acquire_pack(session, sens_env, *, push=None, cap_s=None, budget=None, rig_f
                        reason="acquire_fault")
 
 
-def _back_move(edit, back):
-    """How far one unit of the edit moves the back gap itself: +1 when the edit's own cell is the back gap, -1 when its
-    adjust cell is (``edit_thickness`` writes ``t_s += x`` and ``t_adjust -= x``); 0 for every other row."""
+def _cell_move(edit, cell):
+    """How far one unit of the edit moves ``cell`` itself: +1 when the edit's own cell is ``cell``, -1 when its adjust cell is
+    (``edit_thickness`` writes ``t_s += x`` and ``t_adjust -= x``); 0 for every other row (and for ``cell`` None)."""
     cells = (getattr(edit, "info", None) or {}).get("cells") or []
-    if back is None:
+    if cell is None:
         return 0.0
-    return float((1 if cells[:1] == [back] else 0) - (1 if cells[1:2] == [back] else 0))
+    return float((1 if cells[:1] == [cell] else 0) - (1 if cells[1:2] == [cell] else 0))
 
 
-def _walk(rig, rows, layout, push, reads, comp, fields, waves, sens_env, nominal, budget):
+def _back_move(edit, back):
+    """``_cell_move`` of the back-focus gap."""
+    return _cell_move(edit, back)
+
+
+def _walk(rig, rows, layout, push, reads, comp, fields, waves, sens_env, nominal, budget, airgap=None):
     t_prep = time.monotonic()
     info = rig.build_layout(layout["groups"], layout["surfaces"])
     rig.prepare_back_gap()
@@ -984,6 +1058,7 @@ def _walk(rig, rows, layout, push, reads, comp, fields, waves, sens_env, nominal
     pick = rig.pickup_canaries(rig.marker(first_group) if first_group else None, rig.marker(first_surf) if first_surf else None)
     if any(abs(c["return_reads"] + c["written"]) > 1e-12 for c in pick):
         raise _Refuse("tolerancing_run", "a coordinate-break return surface did not pick up the negated entry value: %s" % pick)
+    carrier = airgap_carrier_guard(rig, airgap) if airgap is not None else None   # before any edit
     prepare_s = time.monotonic() - t_prep
     symmetry = symmetry_check(rig)
     t_walk = time.monotonic()
@@ -1008,6 +1083,9 @@ def _walk(rig, rows, layout, push, reads, comp, fields, waves, sens_env, nominal
             move = _back_move(e, getattr(rig, "back", None))
             if move:
                 r["back_move"] = move
+            gmove = _cell_move(e, carrier)
+            if gmove:
+                r["gap_move"] = gmove
             n_states += 1
             failures += e.failures
             r["z_" + side], r["bfl_" + side] = z, tb
@@ -1018,6 +1096,11 @@ def _walk(rig, rows, layout, push, reads, comp, fields, waves, sens_env, nominal
     h, zlo, zhi, curv = focus_column(rig, z0)
     n_states += 2
     columns = {"focus": {"h": h, "z_lo": _ls(zlo), "z_hi": _ls(zhi), "nonlinearity": curv}}
+    if airgap is not None:
+        gt = float(airgap["travel_mm"])
+        gz_lo, gz_hi, gnl = airgap_column(rig, z0, int(airgap["surface"]), gt)
+        n_states += 2
+        columns["airgap"] = {"r": gt, "z_lo": _ls(gz_lo), "z_hi": _ls(gz_hi), "nonlinearity": gnl}
     check = {}
     pars = push_pars(push) if push is not None else {}
     if push is not None:
@@ -1043,6 +1126,8 @@ def _walk(rig, rows, layout, push, reads, comp, fields, waves, sens_env, nominal
             pr[k] = r.get(k)
         if r.get("back_move"):
             pr["back_move"] = r["back_move"]
+        if r.get("gap_move"):
+            pr["gap_move"] = r["gap_move"]
         pack_rows.append(pr)
     keyed = {r["key"]: r for r in rows}
     pack = {
@@ -1071,6 +1156,10 @@ def _walk(rig, rows, layout, push, reads, comp, fields, waves, sens_env, nominal
         "timings": {"prepare_s": round(prepare_s, 3), "walk_s": round(walk_s, 3), "n_states": n_states,
                     "per_state_ms": round(1000.0 * walk_s / max(n_states, 1), 1), "total_s": None},
     }
+    if airgap is not None:
+        pack["limits"]["airgap"] = float(airgap["travel_mm"])
+        pack["airgap"] = {"surface": int(airgap["surface"]), "travel_mm": float(airgap["travel_mm"]),
+                          "nominal_lde": float(airgap["nominal_lde"]), "carrier": carrier}
     gate = row_gate(pack, nominal, sens_env.get("rss_estimated_change"))
     pack["canaries"]["row_gate"] = gate["canary"]
     return pack, {"warnings": gate["warnings"] + push_check_warnings(check), "delta0": gate["delta0"],

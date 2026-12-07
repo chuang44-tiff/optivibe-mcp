@@ -171,6 +171,8 @@ Running Claude Code from a clone turns on the hooks in `.claude/settings.json`:
 - `glass_clock_hook.py`, on each prompt, after glass trials and loads, and at a stop: keeps a wall-clock budget for
   the glass search, reports the elapsed time after each trial, and blocks a stop (at most twice per prompt) while
   another trial still fits the budget.
+- `run_clock_hook.py`, before and after each OptiVibe call and at a stop: after a saved lens it reminds the agent of
+  the reviews the skills require, and it notes an early stop. In note mode, the default, it never blocks.
 
 To turn a hook off, remove its entry from `.claude/settings.json`; the glass clock also turns off with
 `OPTIVIBE_GLASS_CLOCK_MODE=off`.

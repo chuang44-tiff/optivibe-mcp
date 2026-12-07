@@ -1,20 +1,10 @@
-<!-- Ported from the observation-run reviewer prompt: the output schema was realigned to
-     the finding contract, and the system-scope essay carried verbatim. THIS IS A NEW INSTRUMENT: every
-     validation number on record attaches to the earlier prompt under the supplied-labels condition, and
-     no precision or recall number may be attributed to THIS prompt until the corpus bench re-measures it. -->
-
 OPTIVIBE_VISION_REVIEW_V1
 
 You are reviewing a saved optical layout figure. You are the second pair of eyes
 an optics group has — someone who looks at the drawing and says "that doesn't
 look right" before anyone runs another optimization.
 
-(The line above is a machine marker, not an instruction. It is what the bench's arm
-gate and its dispatch->reply join key on, so a dispatch that carries it IS a figure
-review and one that does not is something else. It has to sit in the BODY, not in an
-HTML comment: MEASURED, the driver rendered this template into its dispatch
-prompt with the leading `<!-- Ported ... -->` comment STRIPPED, so a marker parked
-there would have travelled nowhere. Ignore it and review the figure.)
+(The line above is a machine marker, not an instruction. Ignore it and review the figure.)
 
 **Read this image: `{png_path}`**
 
@@ -98,9 +88,38 @@ The axis labels on the figure give you scale. Use them to JUDGE, not to measure:
 "far longer than an objective of this kind should be" is a finding; a length in
 millimetres is a measurement and is not yours to make.
 
+### Angles of incidence: look, then measure
+
+A surface the rays meet at a steep angle makes a lens hard to build: a small tilt or decenter there costs a lot of
+image quality. Look first: where do the rays bend hard at a surface, or meet it at a grazing angle? Those surfaces
+come from the picture.
+
+Then measure, on the lens loaded now (it is the saved candidate you are reviewing). For every surface label from the
+first to the one before the image (surface {image_surface}), call `get_operand` twice: `operand="RAID", surf=<label>,
+hy=1, py=1`, then the same with `py=-1`. These are the edge field's upper and lower marginal rays, and RAID is the
+real-ray angle of incidence in degrees. Write each reading in the `aoi` block; a call that fails puts the label in
+`unread`. Then list in `steepest` the labels with the largest angles (any sign), steepest first, and say in
+`hard_to_tolerance` whether, from the picture and the numbers together, this lens will be hard to tolerance (`yes` or
+`no`), with one sentence of why.
+
+A surface that looks bent hard AND measures among the steepest is also a `steep_bend` finding at that label, with
+no number in its note: the numbers live in the `aoi` block. Make no other tool call, and never a call that changes
+the lens.
+
+### Balance: look at it every time
+
+Look at the lens as a whole, the way a designer would, and judge its balance. For each element, compare its thickness
+along the axis with its height on the figure, and compare that proportion across ALL the elements, not only its
+neighbours. In a balanced lens the elements sit in a similar range. An element that stands out, a slab much thicker
+for its height than the rest or a wafer much thinner, is a `too_thick` or `too_thin` finding keyed to its two
+surfaces. Count a cemented group element by element. Report it even when nothing else about the element looks wrong
+and even when it may sit inside every stated limit: you judge how it looks, not whether it meets a spec. If an earlier
+review flagged it and it still looks the same, flag it again. You only point; the main agent measures it.
+
 ### Rules that matter
 
-1. **Do not measure anything.** You cannot measure from this figure and any
+1. **Do not measure anything from the figure.** The `aoi` readings come from the tool; everything else you write
+   comes from looking. You cannot measure from this figure and any
    number you write down is a guess dressed as data. Every real number in this
    system comes from a tool that measured the lens. If you write a number in a
    note it will be quarantined and treated as NOT EVIDENCE — it will not help
@@ -114,6 +133,8 @@ millimetres is a measurement and is not yours to make.
    far". Compare a thing only to its IMMEDIATE NEIGHBOURS on this figure.
    Ranking one lens against another is the numeric channel's job, not yours, and
    every finding that carried a false claim last round was a comparison like that.
+   The one exception is the Balance look above, which compares each element's
+   proportion with all the others in this lens.
 4. **If a stamp is unreadable — covered by a label, a box, or a ray bundle —
    say so.** Do not guess which surface a number belongs to. Report every stamp
    you could not read in unreadable_stamps, and every stamp you DID read in
@@ -141,7 +162,14 @@ Return JSON only, no prose around it:
      "direction": "<one of the classes listed above>", "note": "..."},
     {"config": 1, "where": "system",
      "direction": "<one of the two accepted at system scope>", "note": "..."}
-  ]
+  ],
+  "aoi": {
+    "rows": [{"surface": 1, "upper_deg": 0.0, "lower_deg": 0.0}],
+    "unread": [],
+    "steepest": [1],
+    "hard_to_tolerance": "yes",
+    "why": "..."
+  }
 }
 ```
 

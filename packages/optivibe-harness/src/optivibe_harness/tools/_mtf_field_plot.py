@@ -10,7 +10,7 @@ import math
 import os
 import unicodedata
 
-from .._io import exclusive_temp, safe_exc, safe_repr  # noqa: F401 -- exclusive_temp's ONE home is _io; re-exported here
+from .._io import exclusive_temp, replace_with_retry, safe_exc, safe_repr  # noqa: F401 -- exclusive_temp's ONE home is _io; re-exported here
 from ._image_gate import _is_png
 
 REFERENCE_KINDS = ("published", "synthetic", "other")
@@ -370,7 +370,7 @@ def render_png(model, out_path, cleanup=None):
         _close(plt, fig)
         if not _is_png(tmp):
             return None, None, "render_failed: the rendered temp failed the PNG magic-byte gate", None
-        os.replace(tmp, out_path)
+        replace_with_retry(tmp, out_path)
         tmp, published, stage = None, out_path, "re-gate"
         if not _is_png(out_path):
             return None, None, ("render_failed: the published file failed the PNG magic-byte re-gate; it "

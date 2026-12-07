@@ -29,8 +29,24 @@ licence. On [PyPI](https://pypi.org/project/optivibe-mcp/) and in the official
 `io.github.chuang44-tiff/optivibe-mcp`.
 
 **PyPI gives you the server and its commands.** The skills, subagents and hooks live in this repository's `.claude/`
-folder: clone it and run Claude Code from the clone to use them. Other MCP clients, a clone install, the manual
-install and the reference data in detail: [doc/INSTALL.md](doc/INSTALL.md).
+folder: clone it and run Claude Code from the clone, or install the plugin (below), which carries them. Other MCP
+clients, a clone install, the manual install and the reference data in detail: [doc/INSTALL.md](doc/INSTALL.md).
+
+### Or install it as a Claude Code plugin
+
+One plugin brings the server, the skills, the subagents and the hooks; no clone and no venv. It needs
+[uv](https://docs.astral.sh/uv/) on your PATH and, as above, a ZOS-API licensed OpticStudio.
+
+```powershell
+claude plugin marketplace add https://github.com/chuang44-tiff/optivibe-mcp
+claude plugin install optivibe@optivibe
+uvx --python 3.11 --from optivibe-mcp==0.2.7 python -m optivibe_reference.build_data --probe
+```
+
+The first start downloads Python 3.11 and the package (about 20 s, network needed); later starts take about a second.
+The last line builds the reference data once (it briefly opens OpticStudio); run it again after a new version or a uv
+cache clean. If you registered the server earlier with `claude mcp add`, remove it (`claude mcp remove optivibe`) so
+two servers do not compete for the one licence seat. The plugin says so at session start.
 
 ### Try it
 
@@ -43,10 +59,11 @@ Saved lenses, snapshots and logs go under the folder Claude Code runs in, or und
 
 ## What it does
 
-- **95 typed tools** drive OpticStudio over the ZOS-API: load and edit lenses, analyse, optimize, trial glass swaps
+- **96 typed tools** drive OpticStudio over the ZOS-API: load and edit lenses, analyse, optimize, trial glass swaps
   and tolerance, with aspheres, coordinate breaks, fold mirrors, gratings and gradient-index media. Each returns a
   result envelope with read-backs instead of raising, so the agent checks a value rather than assuming a call worked.
 - **Skills and subagents** carry a design through form, glass choice and tolerancing (see [Skills](#skills)).
+- **Thermal (new in 0.2.7, experimental)**: the `thermal` tool reads a lens over an operating temperature range on a copy and leaves your design as found. Each air gap expands with the housing you name, held at its rim, with the detector on the same housing. You can override the TCE of any gap, for a separately mounted detector or a compensating mount. It reports focus shift and RMS wavefront per temperature, optionally after refocus with the travel a focus mechanism needs. `mode='optimize'` optimises the lens over the range in one call and restores it with a proof. **Thermal results are not expert verified; have a thermal or mechanical engineer review them before relying on them for hardware.**
 - **The run viewer** (`optivibe-viewer`) is a read-only local page that follows a run as the agent works: the lens
   sketch, each saved candidate, the reviews and the last calls. It opens on the first optimize, and the Claude desktop
   app can show it beside the session. [Details](doc/run-viewer/README.md).
@@ -85,7 +102,8 @@ what you intended. Check the returned value or the optimizer's verdict rather th
 |---|---|
 | `optimize-loop` | Run optimization with monitoring |
 | `design-glass-matching` | Choose glass for a settled lens, keeping a swap only when overall image quality improves |
-| `design-tolerance-desensitize` | Make a finished lens less sensitive, keeping a change only when the as-built yield improves |
+| `design-athermal` | Keep a lens's performance over a temperature range, passively or with a refocus mechanism: read it over the range, sweep the housing, weigh glass and power split, optimise over temperature, and judge against a control. Not expert verified |
+| `design-tolerance-desensitize` | Make a finished lens less sensitive, keeping a change only when the as-built yield improves or falls by at most 0.3 points |
 | `design-vision-review` | Read a rendered layout and report what lens data does not show (advisory) |
 | `design-aberration-review` | Read the ray fan and field curvature / distortion plots (advisory) |
 | `design-review` / `design-compare` | Assess a design against a spec, or compare designs side by side |

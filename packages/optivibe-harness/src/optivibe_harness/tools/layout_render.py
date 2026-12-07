@@ -33,7 +33,7 @@ from time import perf_counter
 from .. import artifact_naming as _naming
 from ..artifact_sink import _ILLEGAL_CHARS as _ILLEGAL_STEM_CHARS
 from ..artifact_sink import _safe_name
-from .._io import exclusive_temp
+from .._io import exclusive_temp, replace_with_retry
 from ..errors import SessionClosedError, ToolParamError, map_dotnet_exception
 from . import _workspace_paths as _wsp  # S-1 — cycle-safe (never imports layout_render)
 from ..server import ToolSpec
@@ -5261,7 +5261,7 @@ def _render_layout_at(session, params, *, exact_path=None):
                 path=attempted,
             )
 
-        os.replace(tmp, attempted)
+        replace_with_retry(tmp, attempted)
         tmp = None
         size = os.path.getsize(attempted)
 

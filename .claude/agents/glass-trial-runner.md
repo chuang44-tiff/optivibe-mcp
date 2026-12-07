@@ -14,7 +14,7 @@ Run the sets the dispatch lists, up to four sets a call, with (sets + 1) x `time
 reload, so you run nothing on a lens you cannot vouch for. Otherwise stop when the sets are done, when the
 dispatch's time limit is reached (the sum of each call's `call_s`), or when a clock note from the hook says the next
 call no longer fits (the note's partner re-try line when the next set is on a slot it names as owed, otherwise its
-another-trial line); the last two return `partial`. Report every arm. An arm in `open_arms` is `not_measured`,
+another-trial line); the last two return `partial`. Report every arm. An arm in `open_arms` is still open (`not_measured`, `not_finished` or `dropped`),
 never rejected; an arm refused as `merit_uncomputable` is closed and is not in `open_arms`.
 
 If the tool is missing, call nothing else and reply `failed`, naming it. If the job needs a role you do not have,

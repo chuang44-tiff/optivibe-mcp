@@ -52,6 +52,7 @@ import tempfile
 import time
 
 from .._io import is_finite_number, safe_call, safe_exc, safe_float
+from ..errors import transport_loss
 from ..server import ToolSpec
 from . import _analysis_common as _ac
 from . import _layout_geometry as _geom
@@ -102,6 +103,24 @@ _MAX_COL = 7
 _TDE_EMPTY_FLOOR = 1
 
 
+def _attach_tde_state(exc, warnings, tde_cleared):
+    """item 3: a non-CB raise leaves the run body AFTER the ``finally`` cleared the TDE, so its own state
+    (``tde_cleared`` and any warnings, e.g. the leftover-rows one) rides the exception to ``_never_raise``."""
+    state = {"tde_cleared": bool(tde_cleared)}
+    if warnings:
+        state["warnings"] = list(warnings)
+    try:
+        exc._tde_state = state
+    except Exception:  # noqa: BLE001 -- an exception that refuses attributes just loses the extras
+        pass
+
+
+def _tde_state_of(exc):
+    """The state ``_attach_tde_state`` left on ``exc`` (``{}`` when none), read guarded like every other read of ``exc``."""
+    state = safe_call(lambda: getattr(exc, "_tde_state", None), None)
+    return dict(state) if isinstance(state, dict) else {}
+
+
 def _never_raise(tool_name):
     """Wrap the handler so it NEVER raises past its boundary (D17).
 
@@ -130,6 +149,7 @@ def _never_raise(tool_name):
             try:
                 return handler(session, params, **kw)
             except _tc.ToleranceError as exc:
+                tde_state = _tde_state_of(exc)
                 # S2b: a recipe refusal carries a machine ``reason`` token; every pre-S2b raise has
                 # none, so no existing envelope gains a key.
                 reason = safe_call(lambda: getattr(exc, "reason", None), None)
@@ -138,11 +158,16 @@ def _never_raise(tool_name):
                     safe_call(lambda: getattr(exc, "family", "tolerancing"), "tolerancing"),
                     safe_exc(exc),
                     **({} if reason is None else {"reason": reason}),
+                    **tde_state,
                 )
             except Exception as exc:  # noqa: BLE001 — D17: net any engine throw
+                loss = transport_loss(exc)
+                if loss is not None:
+                    raise loss  # a dead channel is the dispatch layer's (session_closed), not an in-band answer
                 return _ac.error_envelope(
                     tool_name, _ENGINE_ERROR_FAMILY,
                     f"{tool_name} hit an unexpected engine error: {safe_exc(exc)}",
+                    **_tde_state_of(exc),
                 )
         return _wrapped
     return _decorate
@@ -886,7 +911,7 @@ def _cb_build(session, ctx):
 # this runs). Evidence:
 # --------------------------------------------------------------------------- #
 _AIRGAP_KEYS = ("surface", "travel_mm")
-_AIRGAP_MODES_REFUSED = ("desensitize", "quick_yield", "gauge", "pick_push")
+_AIRGAP_MODES_REFUSED = ("desensitize", "quick_yield", "pick_push")
 _AIRGAP_TRIAL_UNPAIRED = (
     "airgap_trial_bounds_unpaired: the per-trial Thickness values did not pair one per trial; the gap's at-bound "
     "counts are unknown, so a yield read from per_trial cannot exclude trials at the gap's limit")
@@ -901,11 +926,11 @@ _AIRGAP_STATS_NOTE = (
 
 def _airgap_intercept_refusal(params):
     """``airgap`` handed to an intercepted mode that has no use for it is refused, before it is dropped (as ``seed``)."""
-    if (isinstance(params, dict) and dict.__contains__(params, "airgap")
+    if (isinstance(params, dict) and dict.get(params, "airgap") is not None
             and dict.get(params, "mode") in _AIRGAP_MODES_REFUSED):
         raise _cb_refusal(
             f"airgap is a monte_carlo option; mode={dict.get(params, 'mode')!r} builds no gap compensator (Quick Yield and "
-            "pick_push are refocus / push only, desensitize and gauge forward no gap); nothing was opened",
+            "pick_push are refocus / push only, desensitize forwards no gap); nothing was opened",
             "airgap_mode")
 
 
@@ -935,8 +960,8 @@ def _resolve_airgap(params, compensator, mode, budget, system, cb_spec):
     (the CB pair rewrites ``a..b``, gotcha 447), a gap touching the stop, and (with a push) a gap whose row signature
     is not unique, because it could not be found again after the layout.
     """
-    if not (isinstance(params, dict) and dict.__contains__(params, "airgap")):
-        return None
+    if not (isinstance(params, dict) and dict.get(params, "airgap") is not None):
+        return None     # an explicit ``airgap: null`` is absent, as ``seed: null``
     if not _tc._is_dls(compensator):
         raise _cb_refusal(
             "airgap needs a DLS compensator ('dls', 'dls_cb_tilt' or 'dls_cb_group'); compensator='paraxial' leaves the "
@@ -1008,6 +1033,11 @@ def _resolve_airgap(params, compensator, mode, budget, system, cb_spec):
                 "be found again after the CB layout renumbers the lens; nothing was opened", "airgap_unlocatable",
                 family=run)
     return {"surface": k, "travel_mm": float(travel), "nominal_lde": nominal, "signature": signature}
+
+
+def _airgap_rule_id(rule_id, surface, travel_eff):
+    """``<rule>:airgap=A<surface>@<travel>mm`` on the READ-BACK travel (native and the gauge both call it)."""
+    return f"{rule_id}:airgap=A{surface}@{format(travel_eff, '.12g')}mm"
 
 
 def _airgap_locate(system, spec):
@@ -1899,6 +1929,7 @@ def tolerance(session, params, *, cap_s=None):
     seed_readback = None
     cb_ctx = None if cb_spec is None else _CbRun(cb_spec)
     cb_error = None
+    plain_error = None
     airgap_k = airgap_eff = None   # the gap's index in the lens AS RUN (re-found after the CB pair) and its read-back travel
     engine_busy = False      # a capped run whose stop is unconfirmed: nothing below may edit the lens or the TDE
     try:
@@ -1949,7 +1980,7 @@ def tolerance(session, params, *, cap_s=None):
                        f"@{format(cb_ctx.effective_range_deg, '.12g')}")
         if airgap_spec is not None:
             airgap_eff = _tc.verify_airgap_row(tde_rows, airgap_k, airgap_spec["travel_mm"], back_surface)
-            rule_id = f"{rule_id}:airgap=A{airgap_spec['surface']}@{format(airgap_eff, '.12g')}mm"
+            rule_id = _airgap_rule_id(rule_id, airgap_spec["surface"], airgap_eff)
         budget_digest = _tc.budget_digest(tde_rows)
         n_budget_rows = len(tde_rows)
         if criterion == "merit":
@@ -1972,8 +2003,9 @@ def tolerance(session, params, *, cap_s=None):
     except Exception as exc:  # noqa: BLE001 -- on the CB path the layout teardown below decides the envelope
         engine_busy = isinstance(exc, _EngineBusy)
         if cb_ctx is None and not engine_busy:
-            raise
-        cb_error = exc
+            plain_error = exc      # re-raised below, after the ``finally`` has cleared the TDE and settled ``tde_cleared``
+        else:
+            cb_error = exc
     finally:
         if engine_busy:
             # (spec 3.5) the engine may still be running the analysis: touch NOTHING. No TDE clear, no
@@ -2024,6 +2056,9 @@ def tolerance(session, params, *, cap_s=None):
                     cb_ctx.restore = {"restored": False, "steps_run": [], "failed_step": "tde_not_cleared",
                                       "n_differences": None, "first_differences": [], "mfe_reimposed_writes": 0}
 
+    if plain_error is not None:
+        _attach_tde_state(plain_error, warnings, tde_cleared)
+        raise plain_error
     if cb_error is not None:
         if engine_busy:
             return _engine_busy_envelope(cb_error, cb_ctx, warnings)
@@ -2298,6 +2333,7 @@ def tolerance(session, params, *, cap_s=None):
         ))
     except Exception as exc:  # noqa: BLE001 -- on the CB path the restore status rides EVERY failure
         if cb_ctx is None:
+            _attach_tde_state(exc, warnings, tde_cleared)
             raise
         return _cb_failure_envelope(exc, cb_ctx, warnings, tde_cleared)
 
@@ -2948,7 +2984,7 @@ TOLERANCE_SPEC = ToolSpec(
         "the 3 eligible top decenter/tilt hotspots each get one capped dls_cb_group Monte Carlo on 'merit' "
         "(trials, default 200; a trial at the push limit fails), ranked by yield under threshold, else by P90; "
         "1 sensitivity run + up to 3 caps inside a 25 min wall budget. mode='quick_yield' (budget[, baseline]): refocus-only Quick Yield, its own metric; per field (worst = upper bound on all passing), threshold number or list, criterion='composite' = all fields; generally not for use with a push. "
-        "mode='gauge' (budget, threshold, compensator dls|dls_cb_group[, baseline]): linear-model in-loop screen; monte_carlo keys + per_field. Budget, one "
+        "mode='gauge' (budget, threshold, compensator dls|dls_cb_group[, airgap, baseline]): linear-model in-loop screen; monte_carlo keys + per_field. Budget, one "
         "of: budget={vendor, grade, element_decenter, element_tilt} drives the engine "
         "tolerance wizard with element decenter/tilt on; tolerances is a list of {type:<TDE "
         "code>, surface, surface2?, code?, param?, roll_surf?, delta>0 | min+max} (pass a "
@@ -2969,7 +3005,7 @@ TOLERANCE_SPEC = ToolSpec(
         "never from sensitivity}; 'dls_cb_group' (same rules) takes cb_group={group, decenter_mm?, "
         "tilt_deg?}, at least one, lens units/degrees, mechanical: one group's lateral push and/or tilt; "
         "run_summary.cb_group marks an axis saturated when it hits both bounds; "
-        "airgap={surface, travel_mm} (DLS monte_carlo only): an internal air gap, +-travel_mm; a trial at its limit fails; run_summary.airgap has the nominal shift; "
+        "airgap={surface, travel_mm} (DLS monte_carlo/gauge): an air gap, +-travel_mm; a trial at its limit fails; run_summary.airgap has the nominal shift; "
         "no other compensator is admitted. Every criterion includes back-focus refocus: do not "
         "tell the user as-built is better on that axis. sampling (default 4; 2 under-resolves). A CB/NSC-required "
         "operand is a labeled known_gap (run the rest unless strict=true); "

@@ -33,7 +33,7 @@ fixture-seeded fakes reproducing the probe shapes.
 from contextlib import contextmanager
 
 from .._io import safe_float
-from ..errors import AnalysisResultError, SessionClosedError, map_dotnet_exception
+from ..errors import AnalysisResultError, SessionClosedError, map_dotnet_exception, transport_loss
 
 # Lens-unit enum member name -> the unit string the analysis tools report. The baseline
 # Cooke reads in millimetres (mm) for linear quantities; the spot radius is
@@ -229,14 +229,16 @@ def _units_member(system):
     (§6: SpotData has NO unit member). Guarded so a missing
     member degrades to ``None`` (the caller maps that to an ``"unknown"`` string)
     rather than raising — a unit-derivation gap must not crash a results read.
-    EXCEPT a transport loss (a mapped ``SessionClosedError``) raised by the getter, which is
-    re-raised unchanged, exactly as the member's ``str`` path does: a dead channel is never served as an "unknown" unit.
+    EXCEPT a transport loss anywhere in the getter error's ``__cause__`` chain (``errors.transport_loss``),
+    which is raised as the loss link itself, never a wrapper: a dead channel is
+    never served as an "unknown" unit. Any other getter fault returns ``None``.
     """
     try:
         return system.SystemData.Units.LensUnits
     except Exception as exc:  # noqa: BLE001 — degrade to unknown rather than crash; a transport loss is NEVER swallowed
-        if isinstance(map_dotnet_exception(exc), SessionClosedError):
-            raise
+        loss = transport_loss(exc)
+        if loss is not None:
+            raise loss                                   # the loss link, also when it sits in __cause__
         return None
 
 
@@ -247,9 +249,9 @@ def _lens_units_string(system):
     Reads ``SystemData.Units.LensUnits`` (§6); maps its
     member name (Millimeters/Centimeters/Inches/Meters) to mm/cm/in/m. An unknown /
     absent member, or one whose ``str`` raises, yields ``"unknown"`` -- except that a transport loss
-    raised by the member's ``str`` is re-raised unchanged, and (f2 A2-3) so is one raised by the
-    ``LensUnits`` getter itself (``_units_member``); any other getter fault reads ``"unknown"``
-    (0.1.13 E5).
+    anywhere in the ``__cause__`` chain of the member's ``str`` error, or of the ``LensUnits`` getter's error
+    (``_units_member``), is raised as the loss link itself (``errors.transport_loss``). Any other fault in
+    either place reads ``"unknown"`` (0.1.13 E5).
     """
     member = _units_member(system)
     if member is None:
@@ -257,8 +259,9 @@ def _lens_units_string(system):
     try:
         name = str(member)
     except Exception as exc:  # noqa: BLE001 — a hostile token reads as "unknown"; a transport loss is NEVER swallowed
-        if isinstance(map_dotnet_exception(exc), SessionClosedError):
-            raise
+        loss = transport_loss(exc)
+        if loss is not None:
+            raise loss                                   # the loss link, also when it sits in __cause__
         return "unknown"
     return _LINEAR_UNIT_BY_LENS_UNIT.get(name, name)
 

@@ -2,12 +2,59 @@
 
 All notable changes to **optivibe-mcp**.
 
-Versions are tagged in this repository (`v0.1.0` … `v0.2.6`). Each tag points at the merge
+Versions are tagged in this repository (`v0.1.0` … `v0.2.7`). Each tag points at the merge
 commit that published that version, and every tag was verified against the version literals
 in the tree at that commit.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.7] — 2026-12-07
+
+Two headlines. **A human-in-the-loop workflow:** OptiVibe installs as a Claude Code plugin, the run viewer starts
+on its own when the agent optimizes so you can watch the run as it happens, and a review hook in note mode reminds the
+agent to run the reviews the skills require before it promotes a lens. **An experimental thermal package:** a
+`thermal` tool and a `design-athermal` skill read and optimise a lens over an operating temperature range; the
+results are not expert verified. The tool count is 96.
+
+### Added
+
+- **A Claude Code plugin**: `claude plugin marketplace add https://github.com/chuang44-tiff/optivibe-mcp`, then
+  `claude plugin install optivibe@optivibe`, brings the server, the skills, the subagents and the hooks. It needs `uv`.
+- **Run viewer**: aberration-review tabs, a thermal (env) panel, a resizable layout with foldable sections, and a
+  scale bar under the drawing. See `doc/run-viewer/README.md`.
+- **A review hook** (`.claude/hooks/run_clock_hook.py`), registered in `.claude/settings.json` in note mode: after a
+  saved lens it reminds the agent to run the reviews the skills require, and it notes an early stop. In note mode it
+  never blocks; a missing hook file exits quietly.
+- **New tool `thermal`, experimental** (analyze and optimize over a temperature range; housing TCE per air gap held at the rim,
+  -5 to 250e-6/K, so polymer barrels fit; per-gap `tce_override`, -500 to 250e-6/K; refocus `none`, `paraxial`,
+  `best_rms`, and `per_temperature` with the travel a focus mechanism needs; `mode='optimize'` optimises over the
+  range in one call and restores the lens with a proof, leaving out a grid point at the nominal temperature because
+  the nominal configuration already covers it). Thermal results are not expert verified; have a thermal or mechanical
+  engineer review them before relying on them for hardware.
+- **New skill `design-athermal`**: keep a lens's performance over an operating temperature range, passively or with a
+  refocus mechanism, usually on a lens whose form and glass are settled.
+- **`tolerance(mode="gauge", airgap=...)`**: the gauge takes the internal air-gap compensator as a column beside
+  focus and the lens-group push, with native's `run_summary.airgap` keys.
+- **`demos/BRIEF-TEMPLATE.md`**: the parts a design brief needs, why each is there, and the demos' briefs as filled
+  examples.
+
+### Changed
+
+- **`lookup_operand`** serves a probe-backed `cell_layout` for the 20 most-queried merit operand codes.
+- **`dry_run`'s `ready`** requires all three optimizer gate scans to complete; a scan that faults adds a warning
+  naming the gate and never refuses.
+
+### Fixed
+
+- The MCP `initialize` reply reports optivibe-mcp's own version, not the MCP library's.
+- Replacing a saved PNG that the run viewer is reading is retried briefly instead of failing on Windows.
+- A dead engine channel is served as `session_closed` instead of an ordinary tool error.
+- The gauge judges an admitted nominal offset against its threshold.
+- The interaction-log address scrub rewrites only object reprs, never user text.
+- The glass clock makes no time-fit claim without a successful trial.
+- Run viewer display: a rounded negative zero prints as 0.000, an unknown thermal base is omitted, and an empty run
+  is listed as empty.
 
 ## [0.2.6] — 2026-12-04
 
@@ -804,6 +851,7 @@ A housekeeping release: no new tools.
 
 - Initial public release of optivibe-mcp.
 
+[0.2.7]: ../../compare/v0.2.6...v0.2.7
 [0.2.6]: ../../compare/v0.2.5...v0.2.6
 [0.2.5]: ../../compare/v0.2.4...v0.2.5
 [0.2.4]: ../../compare/v0.2.3...v0.2.4

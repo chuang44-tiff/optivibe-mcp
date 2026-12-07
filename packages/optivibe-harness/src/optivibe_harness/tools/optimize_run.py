@@ -175,16 +175,19 @@ def dry_run(session, params):
     # the per-config THIC<=0 gate (DISJOINT family optimize_per_config_thin),
     # AFTER the _preflight ok-pass, via the ONE shared predicate. Runs even under
     # require_free_stop=False (independent of the stop gate). NON-MUTATING.
-    thin = _oc._scan_per_config_thin(system)
+    thin_scan = _oc._scan_per_config_thin(system)
+    thin = thin_scan["offenders"]
     if thin:
         return _dt.ride(_per_config_thin_envelope("dry_run", thin), system, nw)
     # the inert-DOF gate (DISJOINT family optimize_inert_dof), AFTER the
     # per-config-thin block via the ONE shared predicate. An air<->air radius/conic Variable
     # is a zero-merit-sensitivity DOF (the curved-stop silent-wrong) — refuse so the agent
     # learns the problem WITHOUT opening the optimizer. Runs even under require_free_stop=False.
-    inert = _oc._scan_inert_dofs(system)
+    inert_scan = _oc._scan_inert_dofs(system)
+    inert = inert_scan["offenders"]
     if inert:
         return _dt.ride(_inert_dof_envelope("dry_run", inert), system, nw)
+    _note_gate_faults(nw, thin_scan, inert_scan)
     # MCE: disclose the merit's config span so the agent preflights it
     # BEFORE running (NEVER a refusal). A single-config merit over a multi-config
     # system gets the merit_single_config WARN.
@@ -198,17 +201,12 @@ def dry_run(session, params):
         # returns an error envelope with no such key -- and that implication is
         # preserved, not broken by omitting the key on the new state.
         #
-        # ``False`` is reachable on ONE thing: the negative-weight scan did not execute
-        # (a total MFE fault). A truthiness consumer fails closed on it; a consumer that
-        # indexes the key, or validates the envelope against a schema, keeps working.
-        #
-        # SAY WHAT IT DOES NOT MEAN. ``True`` does NOT certify that the OTHER gates
-        # executed: the per-config-thin and inert-DOF scans each return an empty
-        # offender list on their own internal faults, and an empty list is
-        # indistinguishable from a clean scan, so ``ready`` can ride one of those faults
-        # today and still can. This release makes execution machine-visible for the one
-        # gate it adds and changes nothing about the others.
-        "ready": nw["scan_completed"],
+        # ``False`` is reachable when ANY of the three gating scans did not execute: the
+        # negative-weight, per-config-thin or inert-DOF scan. It stays a
+        # bool: the AND of every gate's ``scan_completed``. A fault DISCLOSES (a warning
+        # naming the gate and the fault); it never refuses a run. A truthiness consumer
+        # fails closed on it; one that indexes the key keeps working.
+        "ready": all(s["scan_completed"] for s in (nw, thin_scan, inert_scan)),
         "merit_spans_configs": span["merit_spans_configs"],
         "n_configs": span["n_configs"],
         "configs_covered": span["configs_covered"],
@@ -567,6 +565,15 @@ def _negative_weight_envelope(tool, scan):
     )
 
 
+def _note_gate_faults(nw, *scans):
+    """Stash the per-config-thin / inert-DOF scan FAULT sentences on ``nw`` (the dict that
+    already rides every tail), so ``_negative_weight_disclosure`` merges one warning per
+    faulted gate. DISCLOSES, never refuses: the run proceeds."""
+    sentences = [s["fault"][0] for s in scans if not s["scan_completed"]]
+    if sentences:
+        nw["other_gate_faults"] = sentences
+
+
 def _negative_weight_disclosure(scan, warning):
     """``(merged_warning, additive_keys)`` for the NON-refusing halves of the gate.
 
@@ -598,6 +605,8 @@ def _negative_weight_disclosure(scan, warning):
     not do it.
     """
     keys = {}
+    # The other two gating scans' faults (``_note_gate_faults``) ride the same tails.
+    warning = _merge_warning(warning, "; ".join(scan.get("other_gate_faults", ())) or None)
     if not scan["scan_completed"]:
         keys["negative_weight_scan_fault"] = scan["fault"][1]
         return _merge_warning(warning, scan["fault"][0]), keys
@@ -1157,12 +1166,14 @@ def _optimize_impl(session, params):
     if nw["offenders"]:
         return _dt.ride(_negative_weight_envelope("optimize", nw), system, nw)
     nudge_disclosure = None
-    thin = _oc._scan_per_config_thin(system)
+    thin_scan = _oc._scan_per_config_thin(system)
+    thin = thin_scan["offenders"]
     if thin:
         if not recover_thin:
             return _dt.ride(_per_config_thin_envelope("optimize", thin), system, nw)
         nudged, un_nudgeable = _oc._nudge_per_config_thin(system, thin)
-        thin2 = _oc._scan_per_config_thin(system)
+        thin_scan = _oc._scan_per_config_thin(system)
+        thin2 = thin_scan["offenders"]
         if thin2:
             return _dt.ride(_per_config_thin_envelope(
                 "optimize", thin2, nudged=nudged, un_nudgeable=un_nudgeable
@@ -1174,9 +1185,11 @@ def _optimize_impl(session, params):
     # predicate, consistent with dry_run. Refuse a system carrying an air<->air radius/conic
     # Variable (a zero-merit-sensitivity DOF the optimizer would drift to garbage — the
     # curved-stop silent-wrong) rather than open and drift it. optimize opens NOTHING here.
-    inert = _oc._scan_inert_dofs(system)
+    inert_scan = _oc._scan_inert_dofs(system)
+    inert = inert_scan["offenders"]
     if inert:
         return _dt.ride(_inert_dof_envelope("optimize", inert), system, nw)
+    _note_gate_faults(nw, thin_scan, inert_scan)
 
     # (2) validate the run params (before opening) — bad value -> optimize_param.
     cycles = _require_pos_int(params, "cycles", _DEFAULT_CYCLES)
@@ -4124,14 +4137,10 @@ DRY_RUN_SPEC = ToolSpec(
     description=(
         "Preflight an optimization without running it: confirm variables + a merit "
         "are set (ready:True) and the stop is optimizable, without opening the "
-        "optimizer or mutating anything. ready:False (carrying a "
-        "negative_weight_scan_fault record) means the negative-weight check could "
-        "NOT run, so the merit was not cleared — it is not a pass. "
-        "ready:True does NOT certify the OTHER gates ran: the per-config-thin and "
-        "inert-DOF scans have no fault channel — each returns an empty offender list "
-        "on its own internal fault (a wedged MCE, an unreadable LDE), which is "
-        "indistinguishable from a clean scan, so ready:True can ride a gate that "
-        "did not run. "
+        "optimizer or mutating anything. ready:False (with a warning naming the "
+        "gate and its fault) means the negative-weight, per-config-thin or inert-DOF "
+        "check could NOT run, so the design was not cleared — it is not a pass, and "
+        "it never refuses. "
         "Gotcha: require_free_stop defaults True, so "
         "this REFUSES a glass-vertex stop — run normalize_stop first (or pass "
         "auto_normalize). "

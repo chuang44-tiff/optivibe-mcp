@@ -18,7 +18,7 @@ import secrets
 import shutil
 import sys
 
-from .._io import safe_exc
+from .._io import replace_with_retry, safe_exc
 from ..artifact_naming import next_index_in_dir
 from ..artifact_sink import _safe_name
 from ._image_gate import _is_png
@@ -63,7 +63,7 @@ def render_png(build_fn, model, out_path, cleanup=None, minted=False):
         _close(plt, fig)
         if not _is_png(tmp):
             return None, None, "render_failed: the rendered temp failed the PNG magic-byte gate", None
-        os.replace(tmp, out_path)
+        replace_with_retry(tmp, out_path)
         tmp, published, stage = None, out_path, "re-gate"
         if not _is_png(out_path):
             return None, None, ("render_failed: the published file failed the PNG magic-byte re-gate; "

@@ -920,3 +920,25 @@ def _safe_str(exc) -> str:
             return repr(exc)
         except BaseException:  # noqa: BLE001 — repr raised too; bare placeholder
             return "<unprintable exception message>"
+
+
+def transport_loss(exc):
+    """The transport-loss link in ``exc``'s ``__cause__`` chain (``exc`` itself first), else ``None``.
+
+    The ONE shared predicate. A link is a loss when it IS a
+    ``SessionClosedError`` or ``map_dotnet_exception`` maps it to one (keyed on the qualified .NET type,
+    never a message). Cause-only (``__context__`` is not followed), at most 8 links, cycle-safe, and a
+    raising ``__cause__`` ends the walk. The caller raises the LINK, never a wrapper. NEVER raises.
+    """
+    seen, link = set(), exc
+    for _ in range(8):
+        if link is None or id(link) in seen:
+            return None
+        if isinstance(link, SessionClosedError) or isinstance(map_dotnet_exception(link), SessionClosedError):
+            return link
+        seen.add(id(link))
+        try:
+            link = getattr(link, "__cause__", None)
+        except Exception:  # noqa: BLE001 -- a hostile attribute ends the walk
+            return None
+    return None

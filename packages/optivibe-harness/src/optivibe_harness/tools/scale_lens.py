@@ -44,7 +44,7 @@ import math
 from contextlib import contextmanager
 
 from .._io import safe_call, safe_exc, safe_float
-from ..errors import ScaleError
+from ..errors import ScaleError, transport_loss
 from ..server import ToolSpec
 from . import _config_common as _cc          # safe_current_configuration
 from . import _measurement_common as _mc     # read_operand_slots (afocal firewall)
@@ -102,6 +102,9 @@ def _never_raise(tool_name):
                     safe_exc(exc),
                 )
             except Exception as exc:  # noqa: BLE001 — net any engine throw -> scale_write
+                loss = transport_loss(exc)
+                if loss is not None:
+                    raise loss  # a dead channel is the dispatch layer's (session_closed), not an in-band answer
                 return error_envelope(
                     tool_name, _ENGINE_ERROR_FAMILY,
                     f"{tool_name} hit an unexpected engine error "

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "optivibe": {
+      "command": "uvx",
+      "args": [
+        "--python",
+        "3.11",
+        "--from",
+        "optivibe-mcp==0.2.7",
+        "optivibe-mcp"
+      ]
+    }
+  }
+}

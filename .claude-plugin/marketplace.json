@@ -1,0 +1,14 @@
+{
+  "name": "optivibe",
+  "owner": {
+    "name": "The OptiVibe Authors"
+  },
+  "description": "Lens design automation for Zemax OpticStudio: a typed-tool MCP server, design skills and review agents. Needs your own OpticStudio licence.",
+  "plugins": [
+    {
+      "name": "optivibe",
+      "source": "./plugin/optivibe",
+      "description": "Lens design automation for Zemax OpticStudio: a typed-tool MCP server, design skills and review agents. Needs your own OpticStudio licence."
+    }
+  ]
+}

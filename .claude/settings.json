@@ -22,6 +22,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "mcp__optivibe__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 30,
+            "command": "python -c \"import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/run_clock_hook.py\" note pre"
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -35,6 +45,26 @@
             "statusMessage": "Glass clock: logging the trial..."
           }
         ]
+      },
+      {
+        "matcher": "mcp__optivibe__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 30,
+            "command": "python -c \"import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/run_clock_hook.py\" note post"
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 30,
+            "command": "python -c \"import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/run_clock_hook.py\" note post"
+          }
+        ]
       }
     ],
     "Stop": [
@@ -45,6 +75,15 @@
             "command": "python \"$CLAUDE_PROJECT_DIR/.claude/hooks/glass_clock_hook.py\" enforce stop",
             "timeout": 30,
             "statusMessage": "Glass clock: checking the stop..."
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 30,
+            "command": "python -c \"import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')\" \"$CLAUDE_PROJECT_DIR/.claude/hooks/run_clock_hook.py\" note stop"
           }
         ]
       }

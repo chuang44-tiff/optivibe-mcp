@@ -55,6 +55,14 @@ CELL_BATTERY = [
     ("MNCG", "min center-thickness glass (constraint)"),
     ("TTHI", "total thickness (boundary/sum)"),
     ("RSCE", "RMS spot radius (centroid)"),
+    # The rest of the 20 most-queried lookup_operand codes, each captured live.
+    # EFFL, REAY and TTHI are already above.
+    ("FCGS", "top-20 queried"), ("STRH", "top-20 queried"), ("OPLT", "top-20 queried"),
+    ("AXCL", "top-20 queried"), ("RWCE", "top-20 queried"), ("CTGT", "top-20 queried"),
+    ("MNEA", "top-20 queried"), ("DIFF", "top-20 queried"), ("ETGT", "top-20 queried"),
+    ("MNCA", "top-20 queried"), ("TOTR", "top-20 queried"), ("RANG", "top-20 queried"),
+    ("MNEG", "top-20 queried"), ("MTFT", "top-20 queried"), ("DIMX", "top-20 queried"),
+    ("FCGT", "top-20 queried"), ("OPDX", "top-20 queried"),
 ]
 
 # Members we explicitly inspect for a live human label in P2.

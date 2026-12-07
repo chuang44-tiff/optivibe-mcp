@@ -41,7 +41,7 @@ import math
 import operator
 
 from .._io import safe_exc, safe_float
-from ..errors import ToolParamError
+from ..errors import ToolParamError, transport_loss
 from ..server import ToolSpec
 from . import _analysis_common as _ac
 from . import _asphere_cells as _asph
@@ -350,6 +350,9 @@ def _never_raise(tool_name):
             except ToolParamError as exc:
                 return _ac.error_envelope(tool_name, "measurement_param", safe_exc(exc))
             except Exception as exc:  # noqa: BLE001 — D10: net any engine throw
+                loss = transport_loss(exc)
+                if loss is not None:
+                    raise loss  # a dead channel is the dispatch layer's (session_closed), not an in-band answer
                 return _ac.error_envelope(
                     tool_name, _ENGINE_ERROR_FAMILY,
                     f"{tool_name} hit an unexpected engine error: {safe_exc(exc)}",
