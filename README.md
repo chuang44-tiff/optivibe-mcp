@@ -9,6 +9,17 @@ It is experimental.
 *Replayed in the run viewer: an agent reworks a 60× objective into a 10× / NA 0.45 objective, with subagents reviewing
 its saved lenses, then finishes the glass and tolerances it for the build. [The runs, and how they were measured](demos/opus-chains-0-2-6/README.md).*
 
+| | |
+|---|---|
+| **Typed tools** | 96 OpticStudio operations as MCP tools, each returning read-backs rather than raising |
+| **Reviewer subagents** | look at the layout and the aberration plots of a saved lens and advise the agent |
+| **Glass choice** | finds the elements that carry the colour and trials swaps against a control |
+| **Tolerancing** | as-built yield, and a skill that makes a finished lens less sensitive |
+| **Run viewer** | a local page that follows the run as the agent works |
+| **Demos** | each ships its brief and lens files, with a script that re-measures them |
+
+**Help wanted:** try it on your own lenses and [tell us](#help-wanted) what worked and what didn't.
+
 ## Quick start
 
 On Windows with a ZOS-API licensed OpticStudio and Python 3.11+, in PowerShell (if activation is blocked, run
@@ -130,6 +141,18 @@ Experimental, early-stage and provided as-is. It has been developed against a si
 (2025 R1) on Windows; other versions are unverified. Running another version or licence tier? Please
 [open an issue](https://github.com/chuang44-tiff/optivibe-mcp/issues/new/choose) with the output of `python -m optivibe_doctor --engine`, whether it works or
 not.
+
+## Help wanted
+
+The project needs users more than features right now. Every report makes the next release better:
+
+- **Try it on a lens of yours** and [open an issue](https://github.com/chuang44-tiff/optivibe-mcp/issues/new/choose):
+  what the agent got right, where it went wrong, and the tool result that surprised you.
+- **Another OpticStudio version or licence tier?** The `python -m optivibe_doctor --engine` output is useful whether
+  it works or not.
+- **Share a skill you tuned for your task.** The shipped skills are templates (see [Skills](#skills)); a pull request
+  with yours, or a note in [Discussions](https://github.com/chuang44-tiff/optivibe-mcp/discussions) on what you
+  changed, helps the next user.
 
 ## Contributing & licensing
 
