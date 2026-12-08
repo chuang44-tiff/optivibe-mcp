@@ -1,5 +1,7 @@
 # optivibe-mcp
 
+English | [中文](README.zh-CN.md)
+
 **Lens design with an AI agent.** optivibe-mcp gives a coding agent such as Claude Code typed tools for Zemax
 OpticStudio, and skills that take a lens from its first form through glass choice to an as-built tolerance check.
 It is experimental.
