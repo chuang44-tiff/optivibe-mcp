@@ -110,9 +110,17 @@ what you intended. Check the returned value or the optimizer's verdict rather th
 | `bench-catalog` | Benchmark and rank a folder of lens designs |
 | `zos-api-debug` | Troubleshoot OpticStudio connection and licence errors |
 
-The skills are examples, not a fixed pipeline: combine them as your design needs. Some hand work to the subagents in
-`.claude/agents/`, which call only the tools their files list. A skill of yours with the same name in
-`~/.claude/skills` is loaded instead of the shipped one; rename or remove it to use the shipped skill.
+**Build your own skills.** The shipped skills are templates, not a fixed pipeline. The same skill can steer an
+agent differently from one Claude model to the next (for example Opus 4.8, 5 and 5.5), so a skill tuned on one model is
+not tuned for yours. We suggest two steps:
+
+1. **Try the shipped skills** on your own lenses and watch what the agent does with them.
+2. **Fine-tune them for your tasks:** copy the closest one, then adjust its rules, targets and checks to your designs
+   and the model you run.
+
+Some skills hand work to the subagents in `.claude/agents/`, which call only the tools their files list. A skill of
+yours with the same name in `~/.claude/skills` is loaded instead of the shipped one; rename or remove it to use the
+shipped skill.
 
 ## Status
 

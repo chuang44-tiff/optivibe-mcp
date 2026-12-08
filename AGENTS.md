@@ -130,3 +130,10 @@ skill is selected:
 - **`bench-catalog`** — benchmark and rank a folder of lens designs against a target spec
   or each other.
 - **`zos-api-debug`** — troubleshoot an OpticStudio connection / license error.
+
+These skills are templates. How an agent follows one depends on the model it runs on, so
+users are expected to try them, then fine-tune their own versions for their tasks. When
+the user has a skill of their own for the task, follow it over the shipped one. When the
+user asks for help adapting a skill, start from the closest shipped skill and change its
+rules, targets and checks to fit their task, not the tool contracts: the tools' guards
+hold whatever a skill says.
