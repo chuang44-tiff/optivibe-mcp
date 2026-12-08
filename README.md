@@ -34,6 +34,8 @@ clients, a clone install, the manual install and the reference data in detail: [
 
 ### Or install it as a Claude Code plugin
 
+<p align="center"><img src="doc/ad/optivibe-ad.gif" width="360" alt="OptiVibe in 20 seconds: an AI agent redesigns a microscope objective in Claude Code, its reviewer subagents give feedback, and two commands install the plugin."></p>
+
 One plugin brings the server, the skills, the subagents and the hooks; no clone and no venv. It needs
 [uv](https://docs.astral.sh/uv/) on your PATH and, as above, a ZOS-API licensed OpticStudio.
 
