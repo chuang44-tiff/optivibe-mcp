@@ -274,8 +274,9 @@ def _resolve_spot_units(system):
     reads that disagree. ``units_str`` is exactly what ``_spot_units_string`` always returned
     (``"unknown"`` for an absent member / a hostile token; the token itself passes through for
     an unknown name). ``factor`` is ``_LENS_UNIT_TO_UM[token]`` or ``None`` (absent member,
-    unknown token, or a plain-Exception ``str``). A transport loss raised by the member's
-    ``str`` is re-raised unchanged, and so is one raised by the getter (``_units_member``, f2 A2-3).
+    unknown token, or a plain-Exception ``str``). A transport loss anywhere in the ``__cause__`` chain of the
+    member's ``str`` error is raised as the loss link itself (``errors.transport_loss``), and so is one from
+    the getter (``_units_member``, f2 A2-3).
     """
     member = _units_member(system)
     if member is None:
@@ -283,8 +284,9 @@ def _resolve_spot_units(system):
     try:
         name = str(member)
     except Exception as exc:  # noqa: BLE001 — a hostile token reads as "unknown"; a transport loss is NEVER swallowed
-        if isinstance(map_dotnet_exception(exc), SessionClosedError):
-            raise
+        loss = transport_loss(exc)
+        if loss is not None:
+            raise loss                                   # the loss link, also when it sits in __cause__
         return "unknown", None
     return _SPOT_UNIT_BY_LENS_UNIT.get(name, name), _LENS_UNIT_TO_UM.get(name)
 
@@ -295,8 +297,8 @@ def _spot_units_string(system):
     SpotData exposes no unit member, so the spot-radius unit is
     derived from ``SystemData.Units.LensUnits`` here — micrometres (``"um"``) for
     the baseline mm lens. An unknown/absent member yields ``"unknown"`` (or one whose
-    ``str`` raises -- except that a transport loss raised by the member's ``str`` is re-raised
-    unchanged, and so is one raised by the getter itself (``_units_member``, f2 A2-3)).
+    ``str`` raises -- except that a transport loss anywhere in the ``__cause__`` chain of the member's ``str``
+    error is raised as the loss link itself, and so is one from the getter (``_units_member``, f2 A2-3)).
     Delegates to ``_resolve_spot_units`` (the label half) so the two never drift.
     """
     return _resolve_spot_units(system)[0]
@@ -321,7 +323,8 @@ def _lens_unit_and_um_factor(system):
     The label and the micrometre factor can never come from two reads that disagree. Unknown /
     absent member or a hostile token -> ``("unknown", "unknown", None)``; a token outside
     ``_LENS_UNIT_TO_UM`` keeps itself as label with ``None`` as factor. A transport loss raised by
-    the getter or the ``str`` is re-raised unchanged (as ``_resolve_spot_units`` does).
+    the getter, or anywhere in the ``__cause__`` chain of the ``str`` error, is raised as the loss link itself
+    (``errors.transport_loss``, as ``_resolve_spot_units`` does).
     """
     member = _units_member(system)
     if member is None:
@@ -329,7 +332,8 @@ def _lens_unit_and_um_factor(system):
     try:
         name = str(member)
     except Exception as exc:  # noqa: BLE001 — a hostile token reads as unknown; a transport loss is NEVER swallowed
-        if isinstance(map_dotnet_exception(exc), SessionClosedError):
-            raise
+        loss = transport_loss(exc)
+        if loss is not None:
+            raise loss                                   # the loss link, also when it sits in __cause__
         return "unknown", "unknown", None
     return name, _LINEAR_UNIT_BY_LENS_UNIT.get(name, name), _LENS_UNIT_TO_UM.get(name)

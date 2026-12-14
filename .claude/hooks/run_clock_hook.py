@@ -27,7 +27,8 @@ DEFAULT_MODE = "note"
 LENS_NEUTRAL_PREFIXES = ("analyze_", "get_", "describe_", "list_", "lookup_", "find_glass", "render_", "verify_",
                          "read_")
 LENS_NEUTRAL = frozenset((
-    "search_reference", "check_clearance", "capture_graphic", "trace_rays", "surface_count", "dump_merit_function",
+    "search_reference", "check_clearance", "capture_graphic", "trace_rays", "surface_count",
+    "dump_merit_function",
     "serialize_merit", "explain_glass_swaps", "dry_run", "record_findings", "load_catalog",
     "build_merit", "add_operand", "edit_operand", "remove_operand", "clear_merit", "load_merit", "save_merit",
     "apply_merit_recipe", "add_math_constraint",
@@ -206,16 +207,24 @@ def not_restored(res):
     return any(d.get("mutation_warning") or d.get("restore_verified") is False for d in seen)
 
 
+def gauge_mutated(res):
+    """True when a gauge result says it left the lens mutated: not_restored(res) or state_mutated True."""
+    return not_restored(res) or res.get("state_mutated") is True
+
+
 def lens_events(name, ok, res, run_dir, now, tool_input=None):
-    """Log events one tool call adds about the lens in memory and its reads (replayed by state())."""
+    """Log events one tool call adds about the lens in memory and its reads; a gauge read changes no lens."""
     res = res if isinstance(res, dict) else {}
     if lens_neutral(name) and not_restored(res):  # any read-only tool that says it left the lens changed
         return [{"kind": "changed", "t": now, "via": name, "ok": ok}]
+    if ok and name == "get_operand":
+        return rwce_events(res, tool_input, now)  # lens-neutral; a polychromatic RWCE read at one field (spec reads)
     if ok and name == "analyze_strehl":
         if isinstance(tool_input, dict) and tool_input.get("config") is not None:
             return []  # a read of a named configuration is not a read of the file's lens
         m = min_poly(res)
-        return [{"kind": "strehl", "t": now, "min": m, "n": len(res.get("per_field"))}] if m is not None else []
+        out = [{"kind": "strehl", "t": now, "min": m, "n": len(res.get("per_field"))}] if m is not None else []
+        return out + strehl_field_events(res, run_dir, now)
     if ok and name == "load_design":
         f = res.get("system_file")
         pin = res.get("pinned_configuration") is not None or (
@@ -236,6 +245,8 @@ def lens_events(name, ok, res, run_dir, now, tool_input=None):
         return [{"kind": "promote", "t": now, "best_zmx": f, "sha": tool_sha(res, f, run_dir)}]
     if name == "promote_best" or lens_neutral(name):
         return []
+    if ok and gauge_event(name, ok, res, tool_input) is not None and not gauge_mutated(res):
+        return []  # an ok gauge call restored the lens, so a gauge read can bind to the file's sha
     return [{"kind": "changed", "t": now, "via": name, "ok": ok}]
 
 
@@ -244,26 +255,39 @@ def minute_of(elapsed_s):
     return int("%.0f" % (elapsed_s / 60.0))
 
 
-def state(events):
+def state(events, spec=None):
     st = {"promoted": False, "best_zmx": None, "keeper_sha": None, "last_min": None,
           "last_min_t": None, "blocks": 0, "last_note_t": None, "last_note_minute": None}
     cur_sha, cur_read, by_sha, files = None, None, {}, {}   # a read is (min, t); by_sha binds reads to file shas
+    cur_gauge, gauge_by_sha = None, {}   # the gauge yield of the lens in memory; the same binding, by file sha
+    cur_f, f_by_sha, f_hist = {}, {}, []  # per-field spec reads {(metric, hy): value}: lens in memory, by sha, history
     for ev in events:
         k = ev.get("kind")
         if k == "lens":
             cur_sha = ev.get("sha")
             cur_read = by_sha.get(cur_sha) if cur_sha else None
+            cur_gauge = gauge_by_sha.get(cur_sha) if cur_sha else None
+            cur_f = dict(f_by_sha.get(cur_sha, {})) if cur_sha else {}
             if cur_sha and ev.get("file"):
                 files[cur_sha] = ev["file"]
         elif k == "changed":
-            cur_sha, cur_read = None, None
+            cur_sha, cur_read, cur_gauge, cur_f = None, None, None, {}
         elif k == "saved":
             sha = ev.get("sha")
             if sha:
+                if cur_gauge is not None:
+                    gauge_by_sha[sha] = cur_gauge
+                elif sha in gauge_by_sha:
+                    cur_gauge = gauge_by_sha[sha]
                 if cur_read is not None:
                     by_sha[sha] = cur_read
                 elif sha in by_sha:
                     cur_read = by_sha[sha]
+                if cur_f:
+                    f_by_sha[sha] = dict(cur_f)
+                    f_hist.append((sha, dict(cur_f)))
+                elif sha in f_by_sha:
+                    cur_f = dict(f_by_sha[sha])
                 cur_sha = sha
                 if ev.get("file"):
                     files[sha] = ev["file"]
@@ -272,11 +296,24 @@ def state(events):
             st["last_min"], st["last_min_t"] = ev["min"], ev.get("t")
             if cur_sha:
                 by_sha[cur_sha] = cur_read
+        elif k in ("rwce", "strehl_f"):
+            for key, val in spec_read_items(ev):
+                cur_f.pop(key, None)  # the latest read of a field goes last: a match takes the newest
+                cur_f[key] = val
+            if cur_sha and cur_f:
+                f_by_sha[cur_sha] = dict(cur_f)
+                f_hist.append((cur_sha, dict(cur_f)))
+        elif k == "gauge" and ev.get("yield") is not None:
+            cur_gauge = ev["yield"]
+            if cur_sha:
+                gauge_by_sha[cur_sha] = cur_gauge
         elif k == "promote":
             st["promoted"], st["best_zmx"] = True, ev.get("best_zmx")
             st["keeper_sha"] = ev.get("sha")
             if ev.get("sha") and ev["sha"] not in by_sha and cur_read is not None and cur_sha == ev["sha"]:
                 by_sha[ev["sha"]] = cur_read
+            if ev.get("sha") and ev["sha"] not in f_by_sha and cur_f and cur_sha == ev["sha"]:
+                f_by_sha[ev["sha"]] = dict(cur_f)
         elif k == "stop" and ev.get("decision") == "block" and ev.get("printed", ev.get("enforced", True)):
             st["blocks"] += 1  # a block counts when it was printed (clock enforce, or an RV block); older rows say `enforced`
         elif k == "note":
@@ -286,10 +323,226 @@ def state(events):
                 m = minute_of(ev["elapsed_s"])
             st["last_note_minute"] = m
     kr = by_sha.get(st["keeper_sha"]) if st["keeper_sha"] else None
+    st["keeper_yield"] = gauge_by_sha.get(st["keeper_sha"]) if st["keeper_sha"] else None
     st["keeper_min"], st["keeper_min_t"] = kr if kr is not None else (None, None)
     st["keeper_file"] = (os.path.basename(str(st["best_zmx"] or "")) or
                          os.path.basename(str(files.get(st["keeper_sha"]) or "")) or None)
+    if spec is not None:
+        kf = f_by_sha.get(st["keeper_sha"]) if st["keeper_sha"] else None
+        st["keeper_ratio"], st["keeper_rows"] = spec_ratio(kf or {}, spec)
+        st["rounds"] = spec_rounds(f_hist, spec)
+        st["no_gain"] = no_gain_count(st["rounds"])
     return st
+
+
+# ---- the nominal spec and the design effort (bounds.json: nominal, effort) ----------------------------------------------
+
+NOMINAL_KEY, EFFORT_KEY = "nominal", "effort"
+METRICS = ("rwce", "strehl")
+DEFAULT_EFFORT = "standard"
+# effort -> (stretch s, no-gain rounds N, time floor f as a share of the budget, block cap)
+EFFORTS = {"quick": (0.0, 1, 0.0, MAX_BLOCKS), "standard": (0.10, 2, 0.5, MAX_BLOCKS), "thorough": (0.25, 3, 0.8, 5)}
+NOISE_REL = 0.01     # a round must beat the best ratio before it by more than this share to count as a gain
+HY_TOL = 0.01        # a read matches a spec field within this much normalized field
+RATIO_EPS = 1e-9     # float slack on every comparison against a threshold
+GUARDRAIL = ("Keep only changes that do not make the lens more sensitive; do not trade NA, working distance, EFL or a "
+             "stated cap for performance; do not move the stop unless the brief allows it.")
+
+
+def _num(v):
+    """A finite real number from a number or a numeric string (the server json.loads string arguments), else None."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, str):
+        try:
+            v = float(v.strip())
+        except ValueError:
+            return None
+    return float(v) if isinstance(v, (int, float)) and math.isfinite(v) else None
+
+
+def nominal_spec(run_dir):
+    """-> (spec, error): the per-field nominal spec and design effort from bounds.json, or None."""
+    try:
+        with open(os.path.join(run_dir, BOUNDS_NAME), encoding="utf-8") as fh:
+            b = json.load(fh)
+    except (OSError, ValueError):
+        return None, None
+    if not isinstance(b, dict) or b.get(NOMINAL_KEY) is None:
+        return None, None
+    n = b[NOMINAL_KEY]
+    if not isinstance(n, dict) or n.get("metric") not in METRICS:
+        return None, "nominal: metric must be one of %s" % ", ".join(METRICS)
+    metric, fields = n["metric"], n.get("fields")
+    if not isinstance(fields, list) or not fields:
+        return None, "nominal: fields must be a non-empty list of [hy, limit]"
+    out = []
+    for f in fields:
+        if not isinstance(f, (list, tuple)) or len(f) != 2 or any(
+                isinstance(x, (bool, str)) or _num(x) is None for x in f):
+            return None, "nominal: every field must be [hy, limit] with two numbers"
+        hy, lim = float(f[0]), float(f[1])
+        if lim <= 0 or (metric == "strehl" and lim > 1):
+            return None, "nominal: a limit must be > 0 (and <= 1 for strehl)"
+        out.append((hy, lim))
+    eff = b.get(EFFORT_KEY)
+    eff = eff.strip().lower() if isinstance(eff, str) else None
+    return {"metric": metric, "fields": out, "effort": eff if eff in EFFORTS else DEFAULT_EFFORT}, None
+
+
+_MISSING = object()
+
+
+def _slot(inp, name):
+    """A tool_input value by case-insensitive key (Wave and wave are one slot), else _MISSING."""
+    for k, v in inp.items():
+        if isinstance(k, str) and k.strip().lower() == name:
+            return v
+    return _MISSING
+
+
+def rwce_events(res, inp, now):
+    """An ok get_operand of RWCE at wave 0 and hx 0 -> [rwce event {hy, value}], else []. Never raises."""
+    try:
+        if not isinstance(inp, dict) or not isinstance(res, dict):
+            return []
+        op = _slot(inp, "operand")
+        if not isinstance(op, str) or op.strip().upper() != "RWCE":
+            return []
+        if _slot(inp, "config") not in (_MISSING, None) or res.get("suspicious_sentinel"):
+            return []  # a named configuration is not the file's lens; a sentinel is not a reading
+        wave, hx, hy = _slot(inp, "wave"), _slot(inp, "hx"), _slot(inp, "hy")
+        if wave is _MISSING or _num(wave) != 0.0:
+            return []  # polychromatic only (a wavelength index is not the polychromatic value)
+        if hx is not _MISSING and hx is not None and _num(hx) != 0.0:
+            return []
+        hy = 0.0 if hy is _MISSING or hy is None else _num(hy)
+        v = _num(res.get("value") if res.get("value") is not None else res.get("config_headline"))
+        if hy is None or v is None:
+            return []
+        return [{"kind": "rwce", "t": now, "hy": round(hy, 6), "value": v}]
+    except Exception:  # noqa: BLE001 -- advice-grade input: never costs the lens tracker
+        return []
+
+
+def strehl_field_events(res, run_dir, now):
+    """The per-field polychromatic Strehl of an ok analyze_strehl read -> [strehl_f event]. Never raises."""
+    try:
+        pf = res.get("per_field") if isinstance(res, dict) else None
+        if not isinstance(pf, list):
+            return []
+        got = []
+        for f in pf:
+            fe = f.get("field_evaluated") if isinstance(f, dict) else None
+            poly = f.get("polychromatic") if isinstance(f, dict) else None
+            hy = _num(fe.get("hy")) if isinstance(fe, dict) and not isinstance(fe.get("hy"), str) else None
+            v = _num(poly.get("value")) if isinstance(poly, dict) and not isinstance(poly.get("value"), str) else None
+            if hy is not None and v is not None:
+                got.append([round(hy, 6), v])
+        if got:
+            return [{"kind": "strehl_f", "t": now, "fields": got}]
+        spec, _ = nominal_spec(run_dir)
+        if spec is not None and spec["metric"] == "strehl":
+            return [{"kind": "error", "t": now, "where": "strehl_spec",
+                     "error": "analyze_strehl per_field carries no normalized hy in field_evaluated; the strehl "
+                              "spec cannot be read from it"}]
+        return []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def spec_read_items(ev):
+    """[((metric, hy), value)] of one rwce or strehl_f event (a malformed row adds nothing)."""
+    try:
+        if ev.get("kind") == "rwce":
+            return [(("rwce", float(ev["hy"])), float(ev["value"]))]
+        return [(("strehl", float(h)), float(v)) for h, v in ev.get("fields", [])]
+    except (KeyError, TypeError, ValueError):
+        return []
+
+
+def field_ratio(metric, value, limit):
+    """rwce value / limit; strehl deficit ratio (1 - value) / (1 - limit) (a limit of 1 asks for a perfect lens)."""
+    if metric == "rwce":
+        return value / limit
+    d, room = 1.0 - value, 1.0 - limit
+    return d / room if room > 0 else (0.0 if d <= RATIO_EPS else 1e9)
+
+
+def stretch_target(metric, limit, s):
+    """The value a field must reach under stretch s: limit x (1 - s) (rwce) or 1 - (1 - s)(1 - limit) (strehl)."""
+    return limit * (1.0 - s) if metric == "rwce" else 1.0 - (1.0 - s) * (1.0 - limit)
+
+
+def spec_ratio(reads, spec):
+    """(ratio, rows) of a read set against the spec: the worst field's read over its limit; None if a field is unread."""
+    rows, ratios = [], []
+    for hy, lim in spec["fields"]:
+        val = None
+        for (m, h), v in reads.items():
+            if m == spec["metric"] and abs(h - hy) <= HY_TOL + RATIO_EPS:
+                val = v
+        rows.append((hy, lim, val))
+        if val is not None:
+            ratios.append(field_ratio(spec["metric"], val, lim))
+    return (max(ratios) if len(ratios) == len(rows) else None), rows
+
+
+def spec_rounds(hist, spec):
+    """The ratios of the rounds in completion order; a round is a lens whose reads first became complete."""
+    done, out = set(), []
+    for sha, reads in hist:
+        if sha in done:
+            continue
+        r, _ = spec_ratio(reads, spec)
+        if r is not None:
+            done.add(sha)
+            out.append(r)
+    return out
+
+
+def no_gain_count(ratios):
+    """How many rounds at the end were no gain: not better than the best before them by more than NOISE_REL."""
+    best, streak = None, 0
+    for r in ratios:
+        if best is None or r < best * (1.0 - NOISE_REL) - RATIO_EPS:
+            streak = 0
+        else:
+            streak += 1
+        best = r if best is None else min(best, r)
+    return streak
+
+
+def _fmt_field(metric, hy, lim, val, s):
+    t = stretch_target(metric, lim, s)
+    if metric == "rwce":
+        return "hy %g: read %.4f, nominal <= %.4f, stretch target <= %.4f" % (hy, val, lim, t)
+    return "hy %g: read %.4f, nominal >= %.4f, stretch target >= %.4f" % (hy, val, lim, t)
+
+
+def spec_stop(st, elapsed, budget, spec, best, reload_hint):
+    """The stop decision against the nominal spec (steps 1 to 4 of the design-effort build brief)."""
+    s, n_rounds, floor, _ = EFFORTS[spec["effort"]]
+    metric, ratio, rows = spec["metric"], st.get("keeper_ratio"), st.get("keeper_rows") or []
+    if ratio is None:
+        missing = ", ".join("%g" % hy for hy, _, v in rows if v is None) or ", ".join("%g" % hy for hy, _ in spec["fields"])
+        how = ("get_operand RWCE wave 0 at hy" if metric == "rwce" else "analyze_strehl per_field at hy")
+        return "block", "spec_not_read", (
+            "Not done: the promoted lens %s has no read at spec field(s) %s, and time remains. %s Read %s %s on that "
+            "lens (RWCE: polychromatic, hx 0), then save, promote and report again. %s"
+            % (best, missing, reload_hint, "RWCE at every spec field:" if metric == "rwce" else "every spec field:",
+               "%s %s" % (how, ", ".join("%g" % hy for hy, _ in spec["fields"])), clock_text(elapsed, budget)))
+    if ratio <= 1.0 - s + RATIO_EPS:
+        return "allow", "spec_met", None
+    k = st.get("no_gain", 0)
+    if k >= n_rounds and elapsed >= floor * budget - RATIO_EPS:
+        return "allow", "no_gain", None
+    lines = "; ".join(_fmt_field(metric, hy, lim, v, s) for hy, lim, v in rows)
+    return "block", "under_spec", (
+        "Not done: the promoted lens %s is under the nominal spec's stretch target at ratio %.3f of nominal (needs <= "
+        "%.3f), and time remains. Per field: %s. Design effort %s: stretch %.0f %%, %d of %d no-gain rounds. %s %s %s"
+        % (best, ratio, 1.0 - s, lines, spec["effort"], 100 * s, k, n_rounds, GUARDRAIL, reload_hint,
+           clock_text(elapsed, budget)))
 
 
 def clock_text(elapsed, budget):
@@ -302,9 +555,9 @@ def clock_text(elapsed, budget):
     return msg
 
 
-def stop_decision(st, elapsed, budget, the_bar, now=None, lost=False):
+def stop_decision(st, elapsed, budget, the_bar, now=None, lost=False, *, spec=None):
     """-> (decision, why, reason); decision is 'block' or 'allow'. No bar, or lost tracking: no keeper."""
-    if st["blocks"] >= MAX_BLOCKS:
+    if st["blocks"] >= (EFFORTS[spec["effort"]][3] if spec is not None else MAX_BLOCKS):
         return "allow", "block_cap", None
     if budget - elapsed <= RESERVE_S:
         return "allow", "reserve", None
@@ -312,10 +565,12 @@ def stop_decision(st, elapsed, budget, the_bar, now=None, lost=False):
     reload_hint = "If you released the engine, load_design that file first."
     if not st["promoted"]:
         why, what = "no_promote", "Not done: no lens has been promoted with promote_best, and time remains."
-    elif the_bar is None:
+    elif the_bar is None and spec is None:
         return "allow", "no_bar", None
     elif lost:
         return "allow", "tracking_lost", None
+    elif spec is not None:
+        return spec_stop(st, elapsed, budget, spec, best, reload_hint)
     elif st["keeper_min"] is None:
         why, what = "keeper_not_read", (
             "The promoted lens %s has no Strehl read over all fields, and time remains. %s Then read all fields."
@@ -333,6 +588,19 @@ def stop_decision(st, elapsed, budget, the_bar, now=None, lost=False):
               "change the lens, measure all four fields, save, promote and report again."
               % (what, clock_text(elapsed, budget)))
     return "block", why, reason
+
+
+def spec_line(run_dir, events):
+    """The extra clock-note line when bounds.json has a valid nominal spec and the promoted lens is fully read."""
+    spec, _ = nominal_spec(run_dir)
+    if spec is None:
+        return None
+    st = state(events, spec)
+    r = st.get("keeper_ratio")
+    if r is None:
+        return None
+    s = EFFORTS[spec["effort"]][0]
+    return ("Spec: the promoted lens is at %.2f of the nominal spec (%s effort: target <= %.2f)." % (r, spec["effort"], 1.0 - s))
 
 
 def note_due(name, st, now, elapsed, t0):
@@ -673,6 +941,8 @@ def gauge_event(name, ok, res, tool_input):
     ys = res.get("yield") if isinstance(res.get("yield"), dict) else res.get("yield_stats")  # served: yield.yield
     y = ys.get("yield") if isinstance(ys, dict) else None
     y = float(y) if ok and isinstance(y, (int, float)) and not isinstance(y, bool) and 0 <= y <= 1 else None
+    if gauge_mutated(res):
+        y = None  # a read taken on a lens the call left mutated binds to no file and counts for nothing
     return {"kind": "gauge", "ok": bool(ok), "yield": y}
 
 
@@ -1036,6 +1306,12 @@ def handle_post(data, mode, now, run_dir, sdir, rv_mode=None):
                               "printed": printed})
             if printed:
                 parts.append(clock_text(elapsed, budget))
+                try:
+                    sl = spec_line(run_dir, events)
+                except Exception:  # noqa: BLE001 -- advice only
+                    sl = None
+                if sl:
+                    parts.append(sl)
     if name == "promote_best" and rv_mode in ("enforce", "note"):
         n = pending_note(read_log(sdir))
         if n:
@@ -1119,12 +1395,12 @@ def yield_stop_part(st, events, rv_mode, now, budget, elapsed, run_dir, sdir):
         return None
     gauges = [e for e in events if e.get("kind") == "gauge"]
     reads = [e["yield"] for e in gauges if isinstance(e.get("yield"), (int, float))]
-    best = max(reads) if reads else None
+    best = st["keeper_yield"]   # the promoted lens's latest read, not the best of the session
     if best is not None and best >= target:
         return None
     def log(why):
         append_log(sdir, {"kind": "yield", "t": now, "why": why, "target": target, "best": best,
-                          "n_gauge": len(gauges), "mode": rv_mode})
+                          "n_gauge": len(gauges), "n_reads": len(reads), "mode": rv_mode})
     if budget - elapsed <= RESERVE_S:
         log("yield_reserve")
         return None
@@ -1139,10 +1415,14 @@ def yield_stop_part(st, events, rv_mode, now, budget, elapsed, run_dir, sdir):
     left = (budget - elapsed) / 60.0
     if refused:
         got = "Every tolerance gauge call this session was refused, so the yield is not known."
+    elif not st["promoted"]:
+        got = ("No lens is promoted yet, and the yield is read on the promoted lens: promote the lens you mean to "
+               "deliver, then read the gauge on it.")
     elif best is None:
-        got = "No tolerance gauge read this session has returned a yield."
+        got = ("No gauge read of the promoted lens has returned a yield; gauge reads of other lenses do not count. "
+               "Load the promoted lens and read the gauge on it.")
     else:
-        got = "The best gauge yield read this session is %.3f." % best
+        got = "The latest gauge yield read of the promoted lens is %.3f." % best
     return ("Not done: the yield is the score, and the target is %.2f. %s %.0f min of the budget are left, %.0f of them "
             "kept for the final measure, save, promote and report. Use the rest to raise the yield; read it again with "
             "the gauge after each change." % (target, got, left, RESERVE_S / 60.0))
@@ -1151,7 +1431,8 @@ def yield_stop_part(st, events, rv_mode, now, budget, elapsed, run_dir, sdir):
 def handle_stop(data, mode, now, run_dir, sdir, rv_mode=None):
     rv_mode = review_mode(None) if rv_mode is None else rv_mode
     events = read_log(sdir)
-    st = state(events)
+    spec, spec_err = nominal_spec(run_dir)
+    st = state(events, spec)
     budget_all = budget_s()  # RV keeps its reserve whatever the clock mode is
     budget = budget_all if mode != "off" else None
     rv_on = rv_mode != "off" and st["promoted"]
@@ -1164,8 +1445,10 @@ def handle_stop(data, mode, now, run_dir, sdir, rv_mode=None):
                           "enforced": mode == "enforce", "blocks_before": st["blocks"]})
         return None
     elapsed = now - t0_of(events, now)
+    if spec_err and budget is not None:
+        append_log(sdir, {"kind": "error", "t": now, "where": "nominal", "error": spec_err})  # ignored: fail open
     if budget is not None:
-        decision, why, reason = stop_decision(st, elapsed, budget, bar(), now, lost=is_lost(sdir))
+        decision, why, reason = stop_decision(st, elapsed, budget, bar(), now, lost=is_lost(sdir), spec=spec)
     else:
         decision, why, reason = "allow", "no_budget", None
     reasons = [reason] if decision == "block" and mode == "enforce" else []
@@ -1179,11 +1462,14 @@ def handle_stop(data, mode, now, run_dir, sdir, rv_mode=None):
         reasons.append(y_reason)
         why = why + "+yield" if decision == "block" else "yield"
         decision = "block"
-    append_log(sdir, {"kind": "stop", "t": now, "decision": decision, "why": why, "enforced": mode == "enforce",
-                      "rv_blocked": bool(rv_reason), "yield_blocked": bool(y_reason), "printed": bool(reasons),
-                      "elapsed_s": round(elapsed, 1), "promoted": st["promoted"], "last_min": st["last_min"],
-                      "keeper_min": st["keeper_min"], "keeper_sha": st["keeper_sha"],
-                      "blocks_before": st["blocks"], "stop_hook_active": bool(data.get("stop_hook_active"))})
+    row = {"kind": "stop", "t": now, "decision": decision, "why": why, "enforced": mode == "enforce",
+           "rv_blocked": bool(rv_reason), "yield_blocked": bool(y_reason), "printed": bool(reasons),
+           "elapsed_s": round(elapsed, 1), "promoted": st["promoted"], "last_min": st["last_min"],
+           "keeper_min": st["keeper_min"], "keeper_sha": st["keeper_sha"],
+           "blocks_before": st["blocks"], "stop_hook_active": bool(data.get("stop_hook_active"))}
+    if spec is not None and budget is not None:
+        row.update(keeper_ratio=st.get("keeper_ratio"), effort=spec["effort"], no_gain=st.get("no_gain"))
+    append_log(sdir, row)
     if reasons:
         return json.dumps({"decision": "block", "reason": " ".join(reasons)})
     return None

@@ -310,8 +310,8 @@ def withhold_reasons(sensitivity_rows, topo, rss_change, *, dropped_row_count, r
         ident = _identity(cs, rss_change)
         out.append(("rss_identity_failed", f"recomputed RSS {ident['recomputed']:.8g} vs engine "
                     f"{float(rss_change):.8g} (rel {ident['rel']:.3g})"))
-    if vendor == "Asphericon":
-        out.append(("radius_unit_unverified", "the Asphericon radius tolerance unit is unverified"))
+    # ``vendor`` is accepted but unused: since 6b a TRAD unit follows each row's Code, and a unit
+    # only labels ``per_unit`` (contribution and share are criterion units), so no vendor withholds the ranking.
     return out
 
 
@@ -349,7 +349,11 @@ def build_hotspots_detailed(sensitivity_rows, topo, rss_change, units_by_type, *
             "max_change": hi,
             "max_abs_change": max(abs(lo), abs(hi)),
             "c": c,
-            "per_unit": {"min": _per_unit(lo, delta_lo), "max": _per_unit(hi, delta_hi)},
+            # A change per unknown unit is not a usable number, so units None -> per_unit null. Residual: units
+            # come per TYPE (tolerance_run._units_by_type), so a type whose rows mix Codes has no single unit;
+            # its per_unit is null even for the Code 0 rows.
+            "per_unit": ({"min": _per_unit(lo, delta_lo), "max": _per_unit(hi, delta_hi)}
+                         if units_by_type.get(r.get("type")) is not None else {"min": None, "max": None}),
             "reason": reason,
         })
     total = math.fsum(row["c"] ** 2 for b in buckets.values() for row in b["rows"])

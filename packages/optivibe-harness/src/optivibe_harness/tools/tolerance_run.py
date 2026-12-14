@@ -4,7 +4,7 @@ ONE dispatchable tool ``tolerance(mode, tolerances?, trials?, full?, output_file
 switched by ``mode={sensitivity, monte_carlo, desensitize, pick_push, quick_yield}`` (mirrors ``optimize``/``dry_run``).
 ``quick_yield`` (``_tolerance_quick_yield``) is the refocus-only Quick Yield screen; generally do not use it with the push.
 v1 SCALAR perturbations only (radius TRAD / thickness-air TTHI / index TIND / Abbe
-TABB), RMS-wavefront criterion (field-summed, in waves) with a nominal Strehl read
+TABB), RMS-wavefront criterion (a weighted field average, in waves) with a nominal Strehl read
 ALONGSIDE, default paraxial back-focus compensation.
 
 S2a (``phase2-tool.md``) adds four optional params: ``budget`` (the
@@ -51,6 +51,7 @@ import re
 import tempfile
 import time
 
+from .. import mc_stats as _mc_stats
 from .._io import is_finite_number, safe_call, safe_exc, safe_float
 from ..errors import transport_loss
 from ..server import ToolSpec
@@ -71,8 +72,8 @@ _ENGINE_ERROR_FAMILY = "tolerancing_run"
 
 # The merit-layout guard tolerance. Neutralising the temporary layout's boundary
 # rows must leave the loaded merit value-neutral within this relative bound, else the candidate cannot be
-# judged. Measured: the largest ray-aiming artefact is 7.7e-7 (a double Gauss), the hazard 1.02e-2 (a wizard merit with boundary rows): 1e-5 is 13x over /
-# 1000x under.
+# judged. Measured: the largest ray-aiming artefact is 7.7e-7 (a double Gauss), the hazard 1.02e-2 (a wizard merit with boundary rows; a change in the merit's weight
+# total when the boundary rows were zeroed, not an optical change): 1e-5 is 13x over / 1000x under.
 _MERIT_LAYOUT_REL = 1e-5
 _MC_CAP_SETUP_S = 60      # setup (open, wizard, nominal) does not scale with trials; a live 3-trial push was capped at 30 s
 # A merit at or above this is the engine's "could not evaluate" sentinel family.
@@ -287,15 +288,19 @@ def _supplied_has_seed_row(supplied):
         isinstance(e, dict) and isinstance(e.get("type"), str) and e["type"].upper() == "SEED" for e in supplied)
 
 
-_QY_ONLY_KEYS = (("baseline", "'quick_yield' or 'gauge'"), ("pupil", "'quick_yield'"), ("repeats", "'quick_yield'"))
+_QY_ONLY_KEYS = (("baseline", "'quick_yield' or 'gauge'"), ("pupil", "'quick_yield'"), ("repeats", "'quick_yield'"),
+                 ("detail", "'gauge'"))
+_QY_READ_KEYS = ("baseline", "pupil", "repeats")      # the keys ``mode='quick_yield'`` itself reads
 
 
 def _unread_param_warnings(params, mode):
     """``baseline`` / ``pupil`` / ``repeats`` are read by ``quick_yield`` (all three) and
     ``baseline`` also by ``gauge``; every other mode drops them, so each present key is echoed-ignored with a warning.
+    0.2.8: ``detail`` is read by ``gauge`` only; ``quick_yield`` is warned for it, not for the three it reads.
     Pure; membership through the unbound ``dict`` slot, like the neighbouring wrong-mode blocks."""
     return [f"{key!r} was passed with mode={mode!r} (it applies only to mode={readers}); echoed-ignored"
-            for key, readers in _QY_ONLY_KEYS if dict.__contains__(params, key)]
+            for key, readers in _QY_ONLY_KEYS
+            if dict.__contains__(params, key) and not (mode == "quick_yield" and key in _QY_READ_KEYS)]
 
 
 def _insert_seed_row(tde, operand_enum, seed):
@@ -785,7 +790,8 @@ def _merit_layout_guard(system, ctx, m0):
         raise _tc.ToleranceError(
             f"merit_layout_mismatch: the merit changed by {rel} when the layout went in (limit "
             f"{_MERIT_LAYOUT_REL:g}), so this candidate cannot be judged on this merit. That is more than a "
-            "ray-aiming artefact can explain; OPDX and boundary rows are never layout-neutral and are the usual cause",
+            "ray-aiming artefact can explain; OPDX and boundary rows are never layout-neutral and are the usual cause, "
+            "and zeroing weights changes the merit's weight total (its normalisation), which moves it with no optical change",
             family="tolerancing_run", reason="merit_layout_mismatch")
 
 
@@ -876,7 +882,7 @@ class _CbRun:
         self.layout = None
         self.zero_tilt_max_abs = None
         self.effective_range_deg = None
-        self.effective = None      # cb_group: {par: read-back bound}
+        self.effective = None      # cb_group: {par: the bound the run uses: the request when the read-back is only its display rounding}
         self.layout_tde_rows = None
         self.restore = None        # filled by _cb_teardown
         self.neutralised = None    # merit only: the boundary rows the layout guard zeroed (spec 3.4)
@@ -915,6 +921,10 @@ _AIRGAP_MODES_REFUSED = ("desensitize", "quick_yield", "pick_push")
 _AIRGAP_TRIAL_UNPAIRED = (
     "airgap_trial_bounds_unpaired: the per-trial Thickness values did not pair one per trial; the gap's at-bound "
     "counts are unknown, so a yield read from per_trial cannot exclude trials at the gap's limit")
+_AIRGAP_NO_TRIAL_TRACED = (
+    "airgap_trial_bounds_unpaired: no trial traced (every trial is untraceable), so the per-trial Thickness values the "
+    "gap's at-bound counts are read from do not exist; the counts are unknown, and a yield read from per_trial counts "
+    "every trial as a fail")
 _AIRGAP_PRINT_RESOLUTION = (
     "airgap_print_resolution: a gap value prints 6 significant digits, a half step of {step:.3g} is {ratio:.3g} of the "
     "+-{travel:g} travel (more than {limit:g}), so the bound cannot be placed; the at-bound counts and the yield are "
@@ -1035,8 +1045,25 @@ def _resolve_airgap(params, compensator, mode, budget, system, cb_spec):
     return {"surface": k, "travel_mm": float(travel), "nominal_lde": nominal, "signature": signature}
 
 
+def _compensator_bound(label, requested, read, warnings):
+    """The bound the run uses for one compensator Min/Max pair: the REQUEST when the read-back is only its display rounding.
+
+    The CPAR and COMP cells read back display-rounded (0.0125 -> 0.013, A3 probe, owner round 10); the read-back is never
+    substituted for the request (owner, rounds 8 and 10), so the rule id, the at-bound counts and the served bound all use
+    the request, and a ``compensator_value_rounded`` warning says so. A read-back that is not a display rounding of the
+    request (the verifier already refused those) is returned as read.
+    """
+    bound, rounded = _tc.requested_when_display_rounded(requested, read)
+    if rounded:
+        warnings.append(
+            f"compensator_value_rounded: {label} requested {requested!r} but the TDE cell reads back {read!r} (the CPAR and "
+            "COMP cells read back rounded for display: 3 decimals, or 4 significant figures for small values); the bound "
+            "used is the requested value, the read-back is display-rounded")
+    return bound
+
+
 def _airgap_rule_id(rule_id, surface, travel_eff):
-    """``<rule>:airgap=A<surface>@<travel>mm`` on the READ-BACK travel (native and the gauge both call it)."""
+    """``<rule>:airgap=A<surface>@<travel>mm`` on the REQUESTED travel (native and the gauge both call it)."""
     return f"{rule_id}:airgap=A{surface}@{format(travel_eff, '.12g')}mm"
 
 
@@ -1062,8 +1089,9 @@ def _author_airgap_row(system, k, travel):
                                  family="tolerancing_run", reason="airgap_not_written")
     for cell_spec, value in _cat.int_cell_writes(_cat.meta_for("COMP"), {"type": "COMP", "surface": k, "code": 0}):
         _cells.write_int_cell(op, cell_spec, value)
-    _cells.write_double_verified(op, _MIN_COL, "Min", -float(travel))
-    _cells.write_double_verified(op, _MAX_COL, "Max", float(travel))
+    # display_rounded: the COMP Min/Max cell reads back 0.0125 -> 0.013 (A3 probe, owner round 10)
+    _cells.write_double_verified(op, _MIN_COL, "Min", -float(travel), display_rounded=True)
+    _cells.write_double_verified(op, _MAX_COL, "Max", float(travel), display_rounded=True)
 
 
 def _airgap_report(text, spec, gap_k, effective_travel, parsed, warnings):
@@ -1076,7 +1104,9 @@ def _airgap_report(text, spec, gap_k, effective_travel, parsed, warnings):
     tb = _tc.airgap_trial_bounds(text, gap_k, nominal_lde, travel, n_expected=parsed.get("parsed_trial_count"))
     reason = "unpaired" if tb is None else tb["reason"]
     if reason == "unpaired":
-        warnings.append(_AIRGAP_TRIAL_UNPAIRED)
+        per_trial = parsed.get("per_trial") or []
+        no_trial_traced = bool(per_trial) and all(v is None for v in per_trial)
+        warnings.append(_AIRGAP_NO_TRIAL_TRACED if no_trial_traced else _AIRGAP_TRIAL_UNPAIRED)
     elif reason == "print_resolution":
         warnings.append(_AIRGAP_PRINT_RESOLUTION.format(
             step=tb["print_ratio"] * travel, ratio=tb["print_ratio"], travel=travel, limit=_tc.PRINT_STEP_MAX_FRAC))
@@ -1084,9 +1114,9 @@ def _airgap_report(text, spec, gap_k, effective_travel, parsed, warnings):
     shift = None if nominal is None else nominal - nominal_lde
     if shift is not None and abs(shift) > travel / 2.0:
         warnings.append(
-            f"airgap_nominal_shift: the DLS moved the gap's nominal by {shift:+.6g} (travel +-{travel:g}); more than "
-            "half the travel went to the nominal, so a trial at the limit fails and few trials can pass; the numbers are "
-            "for the lens with the gap compensator, not for the shipped lens")
+            f"airgap_nominal_shift: the DLS moved the gap's nominal by {shift:+.6g} (travel +-{travel:g}), more than half the travel "
+            "(half the travel is the owner's warning threshold); run_summary.airgap.n_trials_at_bound counts the trials at the "
+            "limit, which fail; the numbers are for the lens with the gap compensator, not for the shipped lens")
     elif why is not None:
         warnings.append(f"airgap_nominal_unknown: the re-optimised gap nominal could not be decoded ({why}); "
                         "nominal_shift is null")
@@ -1118,8 +1148,9 @@ def _author_cpar_rows(system, cb1, pars):
                                      family="tolerancing_run", reason="cpar_not_written")
         for cell_spec, value in _cat.int_cell_writes(meta, {"type": "CPAR", "surface": cb1, "param": par}):
             _cells.write_int_cell(op, cell_spec, value)
-        _cells.write_double_verified(op, _MIN_COL, "Min", -float(pars[par]))
-        _cells.write_double_verified(op, _MAX_COL, "Max", float(pars[par]))
+        # display_rounded: the CPAR Min/Max cell reads back 0.0125 -> 0.013, 0.0167 -> 0.017 (A3 probe, owner round 10)
+        _cells.write_double_verified(op, _MIN_COL, "Min", -float(pars[par]), display_rounded=True)
+        _cells.write_double_verified(op, _MAX_COL, "Max", float(pars[par]), display_rounded=True)
 
 
 def _cb_layout_tde_rows(rows, layout):
@@ -1309,7 +1340,8 @@ def _strehl_nominal(session):
     """Read ONE nominal Strehl number ALONGSIDE (D8). NEVER fails the run.
 
     Calls the existing ``analyze_strehl`` path with ``best_focus=False`` (read-only,
-    current image plane, NO mutation) and pulls the wave-1 STRH value. A read failure /
+    current image plane, NO mutation) and pulls the wave-1, field-1 monochromatic STRH value (not the primary wavelength unless wave 1 is it, and not the
+    polychromatic value analyze_strehl also returns). A read failure /
     a missing value degrades to ``(None, <warning>)`` — Strehl is an adjunct, not the
     deliverable (D8). Returns ``(strehl_value_or_None, warning_or_None)``.
     """
@@ -1333,8 +1365,9 @@ def _strehl_nominal(session):
 def _default_mechanical(system):
     """A conservative opt-in mechanical default set (D17/include_mechanical=True).
 
-    A per-element surface tilt (TETX, surf-range over a cemented pair / single element)
-    + decenter (TEDX) + irregularity (TIRR) on each glass-bearing interior surface. NOT
+    A per-element surface tilt (TETX and TETY, surf-range over a cemented pair / single element)
+    + decenter (TEDX and TEDY) + irregularity (TIRR) on each glass-bearing interior surface (0.2.8, D70: both axes, so the
+    gauge's X and Y partners are present; the order per surface is TETX, TETY, TEDX, TEDY, TIRR). NOT
     auto-expanded into the standing default (D17) — it is built ONLY when
     ``include_mechanical=True``. Pure-python (reads the LDE); NEVER opens a tool. The
     TETX/TEDX surface RANGE is ``surf .. surf`` (a single-surface element span, the
@@ -1350,9 +1383,10 @@ def _default_mechanical(system):
     entirely legal, and exactly the element a tilt tolerance matters for).
 
     The clamp is NOT the bug and is deliberately kept: TETX/TEDX are surface-RANGE
-    operands, ``_tolerance_common`` requires ``surface < surface2 < image_surf``, so for
-    ``surf == n - 2`` there is no legal ``surface2`` at all — authoring one would be a
-    hard ``tolerancing_param`` refusal that fails the whole run. Widening the span
+    operands, and this default set authors only an element range ``surface < surface2 < image_surf``
+    (its own choice: the validator also takes ``surface == surface2``, a single-surface tilt, O16),
+    so for ``surf == n - 2`` the set has no element range — a ``surface2`` = image is a hard
+    ``tolerancing_param`` refusal that would fail the whole run. Widening the span
     backwards (``surf-1 .. surf``) would tolerance a DIFFERENT element's tilt and report
     it as this one's, which is worse than the gap. So the fix is disclosure: ``skipped``
     carries the surfaces that got irregularity only, and the caller warns.
@@ -1385,7 +1419,11 @@ def _default_mechanical(system):
         if nxt > surf:
             out.append({"type": "TETX", "surface": surf, "surface2": nxt,
                         "delta": 0.1})
+            out.append({"type": "TETY", "surface": surf, "surface2": nxt,
+                        "delta": 0.1})
             out.append({"type": "TEDX", "surface": surf, "surface2": nxt,
+                        "delta": 0.05})
+            out.append({"type": "TEDY", "surface": surf, "surface2": nxt,
                         "delta": 0.05})
         else:
             skipped.append(surf)
@@ -1593,7 +1631,7 @@ def _compute_hotspots(system, parsed, recon, authored, vendor):
         topo = _hot.read_topology(system)
     except Exception:  # noqa: BLE001 — an unreadable topology withholds, never fails the run
         topo = None
-    units_by_type = {e["type"]: e.get("units") for e in authored if e.get("type")}
+    units_by_type = _units_by_type(authored)
     kwargs = dict(dropped_row_count=parsed.get("dropped_row_count", 0), recon=recon,
                   vendor=vendor)
     detailed = getattr(_hot, "build_hotspots_detailed", None)
@@ -1652,8 +1690,8 @@ def tolerance(session, params, *, cap_s=None):
     which needs ``budget``) and ``sampling`` (default 4) set the run. Every success carries
     ``run_summary``.
 
-    Gotcha: the default criterion is the field-summed RMS WFE in waves; a nominal Strehl is
-    reported ALONGSIDE (D8). monte_carlo is non-deterministic unless ``seed`` is given
+    Gotcha: the default criterion is the weighted-field-average RMS WFE in waves; a nominal Strehl is
+    reported ALONGSIDE (D8): ``strehl_nominal`` is wave 1, field 1, monochromatic, at the current image plane. monte_carlo is non-deterministic unless ``seed`` is given
     (``seed_supported:true``; ``deterministic:true`` only when the SEED row read back with
     that seed; the typed ``ITolerancing`` has no seed property, the TDE ``SEED`` row is the route). The tool CLEARS the Tolerance Data Editor (author-as-scratch, D10). The
     LDE prescription is left untouched (a side-effect tripwire flags a regression).
@@ -1664,7 +1702,7 @@ def tolerance(session, params, *, cap_s=None):
     CB/NSC-required operand (TUTX/TUDX/TNPS …) is a LABELED ``known_gap`` refusal (run
     the valid operands + disclose loud unless ``strict=True``); a crash-class operand
     (TNPA/TNMA) is a HARD refusal (the tool never opens). ``include_mechanical=True``
-    adds a conservative per-element TETX/TEDX/TIRR set to the DEFAULT budget; ``strict``
+    adds a conservative per-element TETX/TETY/TEDX/TEDY/TIRR set to the DEFAULT budget; ``strict``
     rejects the whole set on ANY gap. Never raises past the handler.
     """
     # (r2) a ``seed`` handed to an intercepted mode that has no use for it is refused, before it is dropped.
@@ -1681,7 +1719,7 @@ def tolerance(session, params, *, cap_s=None):
     # point, for the same reason: ``_MODE_TO_SETUP`` and its pins stay untouched.
     if isinstance(params, dict) and dict.get(params, "mode") == "quick_yield":
         from . import _tolerance_quick_yield as _qy
-        return _qy.run(session, params)
+        return _with_unread_warnings(_qy.run(session, params), params, "quick_yield")
     # mode='gauge' (the linear-model in-loop screen) is intercepted at the same point, for the same reason.
     if isinstance(params, dict) and dict.get(params, "mode") == "gauge":
         from . import _wfd_run
@@ -1754,12 +1792,6 @@ def tolerance(session, params, *, cap_s=None):
             warnings.append(
                 "'strict' was passed with budget=...; the wizard authors no known-gap "
                 "operand, so it has nothing to reject; echoed-ignored"
-            )
-        if budget["vendor"] == "Asphericon":
-            warnings.append(
-                "radius_unit_unverified: the Asphericon preset's radius tolerance unit "
-                "(percent vs lens units) is unverified; hotspots are withheld and the TRAD "
-                "rows in authored_operands carry units: null"
             )
     if _tc._is_dls(compensator):
         _dls_preflight(system)  # a glass / infinite back gap: refused BEFORE the wizard runs
@@ -1839,10 +1871,10 @@ def tolerance(session, params, *, cap_s=None):
                     warnings.append(
                         "mechanical_default_partial: glass surface(s) "
                         + ", ".join(str(s) for s in mech_skipped)
-                        + " carry only a TIRR irregularity tolerance — no TETX tilt and no "
-                        "TEDX decenter. Those are surface-RANGE operands needing "
-                        "surface < surface2 < image, and the next interface here IS the "
-                        "image surface, so no legal range exists. This is a STANDING LIMIT "
+                        + " carry only a TIRR irregularity tolerance — no TETX/TETY tilt and no "
+                        "TEDX/TEDY decenter. The default set authors those as an element range "
+                        "(surface < surface2 < image), and the next interface here IS the "
+                        "image surface, so the default set has no element range for it. This is a STANDING LIMIT "
                         "of the tool, not a fault of this design: no operand route gives a "
                         "correct tilt or decenter number for a glass element that touches "
                         "the image (the image-surface route returns the tilt of the element's "
@@ -1851,7 +1883,9 @@ def tolerance(session, params, *, cap_s=None):
                         "tilt and decenter sensitivity is UNBOUNDED in this run. REMEDY: add "
                         "a zero-thickness air surface after the last glass surface (the "
                         "geometry is unchanged) and run again — the default set then covers "
-                        "it."
+                        "it. In the measured case the nominal was unchanged but other rows "
+                        "(for example TCUR and TIND) shifted, probably because the back-focus "
+                        "compensation then acts on the new gap: compare the whole report."
                     )
             if not to_validate:
                 return _ac.error_envelope(
@@ -1930,7 +1964,7 @@ def tolerance(session, params, *, cap_s=None):
     cb_ctx = None if cb_spec is None else _CbRun(cb_spec)
     cb_error = None
     plain_error = None
-    airgap_k = airgap_eff = None   # the gap's index in the lens AS RUN (re-found after the CB pair) and its read-back travel
+    airgap_k = airgap_eff = None   # the gap's index in the lens AS RUN (re-found after the CB pair) and the travel the run uses (the request when the read-back is only its display rounding)
     engine_busy = False      # a capped run whose stop is unconfirmed: nothing below may edit the lens or the TDE
     try:
         # (S2b) the temporary CB layout, BEFORE the wizard so its rows see the layout's surfaces.
@@ -1943,16 +1977,15 @@ def tolerance(session, params, *, cap_s=None):
         if budget is not None:
             wiz = _tc.apply_wizard_budget(system, budget)
             effective = _tc.check_wizard_rows(wiz["rows"], wiz["back_surface"], budget)
-            # The engine writes the element rows ROUNDED (0.0167 -> 0.017); the same judge is
-            # the same ROWS, so the rule id records the effective values (Amendment 1).
-            eff_budget = dict(budget, **effective)
-            rule_id = _tc.budget_rule_id(eff_budget, supplied, include_mechanical)
+            # Only the TDE cell's display/read-back rounds (0.0167 -> 0.017, 0.000123456 -> 0.0001235; no single rule); the engine
+            # runs the full value (p260 O8). So the rule id stays keyed on the REQUESTED value (owner, round 8):
+            # 0.0167 and 0.017 are different runs and get different ids (computed above, not re-keyed here).
             for axis in ("element_decenter", "element_tilt"):
                 if not math.isclose(effective[axis], budget[axis], rel_tol=1e-9, abs_tol=1e-12):
                     warnings.append(
                         f"element_value_rounded: {axis} requested {budget[axis]!r} but the "
-                        f"wizard's rows carry {effective[axis]!r} (the engine rounds the row "
-                        "value); the run used the effective value")
+                        f"wizard's rows read back {effective[axis]!r} (the TDE cell reads back "
+                        "rounded for display (0.0167 -> 0.017, 0.000123456 -> 0.0001235); the engine runs the full value)")
             authored = wiz["authored"]
             back_surface = wiz["back_surface"]
             comp_bounds = wiz["comp"]
@@ -1971,16 +2004,19 @@ def tolerance(session, params, *, cap_s=None):
         # engine actually held, not what we meant to author.
         tde_rows = _tc.read_tde_rows(tde)
         if cb_ctx is not None and cb_spec["name"] == "cb_group":
-            cb_ctx.effective = _tc.verify_cpar_axes(tde_rows, cb_ctx.layout["entry_cb"], cb_spec["pars"])
-            rule_id = _cb_group_rule_id(rule_id, cb_spec, cb_ctx.effective)
+            read_back = _tc.verify_cpar_axes(tde_rows, cb_ctx.layout["entry_cb"], cb_spec["pars"])
+            cb_ctx.effective = {par: _compensator_bound(f"cb_group Par# {par} ({_tc._CPAR_AXES[par][0]})", cb_spec["pars"][par],
+                                                        read_back[par], warnings) for par in sorted(read_back)}
+            rule_id = _cb_group_rule_id(rule_id, cb_spec)
         elif cb_ctx is not None:
-            cb_ctx.effective_range_deg = _tc.verify_cpar_rows(
-                tde_rows, cb_ctx.layout["entry_cb"], cb_spec["range_deg"])
+            cb_ctx.effective_range_deg = _compensator_bound("cb_tilt range_deg", cb_spec["range_deg"], _tc.verify_cpar_rows(
+                tde_rows, cb_ctx.layout["entry_cb"], cb_spec["range_deg"]), warnings)
             rule_id = (f"{rule_id}:cbtilt={cb_spec['group']}"
-                       f"@{format(cb_ctx.effective_range_deg, '.12g')}")
+                       f"@{format(cb_spec['range_deg'], '.12g')}")
         if airgap_spec is not None:
-            airgap_eff = _tc.verify_airgap_row(tde_rows, airgap_k, airgap_spec["travel_mm"], back_surface)
-            rule_id = _airgap_rule_id(rule_id, airgap_spec["surface"], airgap_eff)
+            airgap_eff = _compensator_bound("airgap travel_mm", airgap_spec["travel_mm"], _tc.verify_airgap_row(
+                tde_rows, airgap_k, airgap_spec["travel_mm"], back_surface), warnings)
+            rule_id = _airgap_rule_id(rule_id, airgap_spec["surface"], airgap_spec["travel_mm"])
         budget_digest = _tc.budget_digest(tde_rows)
         n_budget_rows = len(tde_rows)
         if criterion == "merit":
@@ -2257,8 +2293,8 @@ def tolerance(session, params, *, cap_s=None):
             ))
 
         # The Config#-vs-current-config WARN (tmco_config_mismatch) — the
-        # silent-zero guard: the headless sensitivity run analyzes ONLY the current config
-        # (probe Q12). A TMCO whose mce_config != the run's CurrentConfiguration reads a
+        # silent-zero guard: one configuration is analysed (the tolerance-settings default; the tool does not
+        # set CriterionConfiguration, and "All" exists) (probe Q12). A TMCO whose mce_config != the run's CurrentConfiguration reads a
         # SILENT ZERO sensitivity (it RAN, it appears in the report, it just bit nothing
         # at the analyzed config). NOT a refusal (a multi-config campaign legitimately authors
         # rows across configs); it is a loud WARN naming the recovery.
@@ -2292,6 +2328,7 @@ def tolerance(session, params, *, cap_s=None):
             "rss_change": (safe_float(parsed.get("rss_estimated_change"))
                            if mode == "sensitivity" else None),
             "rss_identity": identity,
+            "change_method": parsed.get("change_method", "unknown"),
             "wall_s": readback["wall_s"],
             "cores": readback.get("cores"),
         }
@@ -2338,18 +2375,19 @@ def tolerance(session, params, *, cap_s=None):
         return _cb_failure_envelope(exc, cb_ctx, warnings, tde_cleared)
 
 
-def _cb_group_rule_id(rule_id, cb_spec, effective):
-    """``<rule>:cbgrp=<group>[@dec<d>mm][@tilt<t>deg]`` on the READ-BACK bounds (Par 2 / Par 4 = last row of a pair)."""
+def _cb_group_rule_id(rule_id, cb_spec):
+    """``<rule>:cbgrp=<group>[@dec<d>mm][@tilt<t>deg]`` on the REQUESTED bounds (owner rounds 8 and 9; the gauge calls it too)."""
     out = f"{rule_id}:cbgrp={cb_spec['group']}"
     if cb_spec["decenter_mm"] is not None:
-        out += f"@dec{format(effective[2], '.12g')}mm"
+        out += f"@dec{format(cb_spec['decenter_mm'], '.12g')}mm"
     if cb_spec["tilt_deg"] is not None:
-        out += f"@tilt{format(effective[4], '.12g')}deg"
+        out += f"@tilt{format(cb_spec['tilt_deg'], '.12g')}deg"
     return out
 
 
 _YIELD_KEYS = ("n_trials", "n_pass", "yield", "n_at_bound", "p90")
-_MC_YIELD_SE_KIND = "binomial sqrt(p(1-p)/n_trials); assumes the trials are independent"
+_MC_YIELD_SE_KIND = ("Wald binomial sqrt(p(1-p)/n_trials), 0 at 20/20 and 0/20 and too small near 0 or 1; assumes the "
+                     "trials are independent; read the uncertainty from yield_interval (Clopper-Pearson), not from se")
 _MC_YIELD_PAIRING_NOTE = ("no seed: two reads share no draws, so a difference of two reads carries the noise of both "
                           "(about 1.4x one read)")
 _MC_YIELD_SEEDED_NOTE = ("seeded: the draws are shared only with another read of the same seed, trials and tolerance row "
@@ -2364,7 +2402,7 @@ def _seed_proven(seed, seed_readback):
 
 
 def _mc_yield_block(values, compensator, at_bound, threshold, criterion_member, mc_pairing=False, *, seeded=False,
-                    airgap=False, airgap_at_bound=None):
+                    airgap=False, airgap_at_bound=None, honour_at_bound=False):
     """The ``yield`` block of a ``monte_carlo`` run under ``threshold``, scored by the picker's ``stats``.
 
     ``dls_cb_group``: a trial fails when it is at a push bound or has no finite value. Any other compensator has no
@@ -2373,6 +2411,9 @@ def _mc_yield_block(values, compensator, at_bound, threshold, criterion_member, 
     ``airgap`` (air-gap run only; default off leaves every line below as it was): a trial also fails when the gap compensator
     sits at its limit. The gap's per-trial flags ``airgap_at_bound`` are OR-ed with the push flags per trial; either side
     unpairable gives ``yield: None`` / ``at_bound_unknown``, and ``failure_rule`` names the gap.
+
+    ``honour_at_bound`` (the gauge only; default off leaves the native callers byte-identical): read ``at_bound`` as given even
+    when the compensator is not a push, so the gauge's own per-trial flags (a failed straddle) fail their trials on every call.
 
     ``mc_pairing`` (only the real engine Monte Carlo passes it): adds the binomial ``se`` and the
     ``pairing`` statement. The gauge (``_wfd_run``) calls this too and re-uses ONE set of draws, so it must not say
@@ -2383,6 +2424,8 @@ def _mc_yield_block(values, compensator, at_bound, threshold, criterion_member, 
     push = compensator == "dls_cb_group"
     block = {"threshold": threshold, "criterion": criterion_member,
              "failure_rule": "at_push_bound_or_untraceable" if push else "untraceable"}
+    if honour_at_bound:                      # the gauge: a draw the solver cannot decide against the threshold also fails
+        block["failure_rule"] = "at_push_bound_or_untraceable_or_straddle" if push else "untraceable_or_straddle"
     if airgap:
         block["failure_rule"] = ("at_push_or_airgap_bound_or_untraceable" if push else "at_airgap_bound_or_untraceable")
     if not isinstance(values, list) or not values:
@@ -2393,13 +2436,19 @@ def _mc_yield_block(values, compensator, at_bound, threshold, criterion_member, 
                for f in sides):
             return _mc_pairing_keys(dict(block, **{"yield": None, "reason": "at_bound_unknown"}), mc_pairing, seeded)
         at_bound = [any(trial) for trial in zip(*sides)]
-    elif not push:
+    elif not push and not honour_at_bound:
         at_bound = [False] * len(values)
     elif (not isinstance(at_bound, list) or len(at_bound) != len(values)
             or not all(isinstance(f, bool) for f in at_bound)):
         return _mc_pairing_keys(dict(block, **{"yield": None, "reason": "at_bound_unknown"}), mc_pairing, seeded)
     got = _pick.stats(values, at_bound, threshold)
-    return _mc_pairing_keys(dict(block, **_pick._clean({k: got[k] for k in _YIELD_KEYS})), mc_pairing, seeded)
+    block = dict(block, **_pick._clean({k: got[k] for k in _YIELD_KEYS}))
+    if got["yield"] is not None:
+        lo, hi = _mc_stats.clopper_pearson_interval(got["n_pass"], got["n_trials"])
+        block["yield_interval"] = {"lo": lo, "hi": hi, "method": "clopper_pearson", "confidence": 0.95}
+    # The one p90_interval; a null upper end says why (below 36 trials, or failed trials above the rank)
+    block["p90_interval"] = _pick._clean(got["p90_interval"])
+    return _mc_pairing_keys(block, mc_pairing, seeded)
 
 
 def _mc_pairing_keys(block, on, seeded=False):
@@ -2532,7 +2581,7 @@ def _cb_unrestored_envelope(result, ctx, warnings, tde_cleared):
 def _current_configuration_guarded(system):
     """Read ``system.MCE.CurrentConfiguration`` guarded -> ``None`` on a fault.
 
-    The headless tolerancing run analyzes only the current config (Q12); this is the
+    One configuration is analysed, the tolerance-settings default (Q12; the tool does not set CriterionConfiguration, "All" exists); this is the
     config the TMCO Config#-mismatch WARN is measured against. A non-MCE / wedged read
     degrades to ``None`` (the WARN is then skipped — disclosure, never load-bearing).
     """
@@ -2545,8 +2594,8 @@ def _current_configuration_guarded(system):
 def _emit_tmco_config_mismatch_warnings(system, authored, warnings):
     """Append a ``tmco_config_mismatch`` WARN per authored TMCO whose Config# != current.
 
-    The silent-zero guard (MCE): a headless sensitivity run analyzes ONLY
-    the current config, so a TMCO whose ``mce_config`` != the run's CurrentConfiguration
+    The silent-zero guard: one configuration is analysed (the tolerance-settings
+    default; the tool does not set CriterionConfiguration, "All" exists), so a TMCO whose ``mce_config`` != the run's CurrentConfiguration
     reads a SILENT ZERO sensitivity (it ran + appears in the report, it just bit nothing
     at the analyzed config). NOT a refusal — a TMCO whose Config# == current is NORMAL
     (bites, no warn). A non-MCE / wedged config read skips the check (no false WARN).
@@ -2566,8 +2615,8 @@ def _emit_tmco_config_mismatch_warnings(system, authored, warnings):
         if cfg is not None and int(cfg) != current:
             warnings.append(
                 f"tmco_config_mismatch: TMCO row {row} targets config {cfg} but the "
-                f"tolerancing run analyzed config {current} (the headless engine "
-                "analyzes only the current config); this TMCO reads a SILENT ZERO "
+                f"tolerancing run analyzed config {current} (one configuration is "
+                "analysed, the tolerance-settings default; the tool does not set it to All); this TMCO reads a SILENT ZERO "
                 f"sensitivity — set_current_configuration({cfg}) and re-run, or author "
                 f"the TMCO for config {current}."
             )
@@ -2752,12 +2801,40 @@ def _grin_coverage_warning(system, authored):
         return (
             f"grin_tolerance_coverage: the optimized (variable) index gradient on "
             f"surface(s) {names} has NO gradient-coefficient TPAR (Par#=3..8) tolerance "
-            "authored; the fabrication sensitivity of the index gradient is UNBOUNDED in "
-            "this run — author TPAR(surface=S, param=<Par#>) per optimized coefficient "
-            "(Par2=n0 is the base index; Par3..Par8 are the profile coefficients)."
+            "authored (a TPAI row does not count: it perturbs the inverse of the parameter, "
+            "asymmetrically); the fabrication sensitivity of the index gradient has no direct "
+            "+/- TPAR bound in this run — author TPAR(surface=S, param=<Par#>) per optimized coefficient "
+            "(the Par# map is per GRIN type: on Gradient 2 and 3, Par2=n0 is the base index and "
+            "Par3..Par8 are the profile coefficients)."
         )
     except Exception:  # noqa: BLE001 — never raise; but INDETERMINATE, never a clean None
         return _GRIN_COVERAGE_INDETERMINATE
+
+
+def _units_by_type(authored):
+    """``{type: unit}`` for the hotspot rows. A type whose authored rows disagree (TRAD under Code 0 and Code 1)
+    maps to None: the hotspot row is keyed by type alone, so a unit is never picked by authoring order."""
+    seen = {}
+    for e in authored:
+        if e.get("type"):
+            seen.setdefault(e["type"], set()).add(e.get("units"))
+    return {t: (next(iter(u)) if len(u) == 1 else None) for t, u in seen.items()}
+
+
+def _units_unproven_notes(authored):
+    """One served note per operand type whose catalog unit follows a Code cell and whose row carries a Code with no
+    proven unit (units: null). Empty on every proven row."""
+    notes = []
+    for t in sorted({e["type"] for e in authored if e.get("type") and e.get("units") is None}):
+        meta = _cat.meta_for(t)
+        if meta is not None and meta.units_by_code is not None:
+            known = ", ".join(f"Code {c} = {u}" for c, u in meta.units_by_code)
+            notes.append(f"units_unproven: {t} rows with another Code have no proven unit ({known}); "
+                         "authored_operands[].units is null for them")
+        elif meta is not None and meta.units is None and meta.tier in ("supported", "structural_zero"):
+            notes.append(f"units_unproven: {t} has no proven unit (the manual gives TPAR the units of the toleranced "
+                         "parameter and TPAI their inverse); authored_operands[].units is null for it")
+    return notes
 
 
 def _units_by_family(authored):
@@ -2772,12 +2849,21 @@ def _units_by_family(authored):
     a family happened to be authored FIRST won. Measured against the frozen catalog, SIX
     families are ambiguous, not one:
 
-      scalar                 lens_units | dimensionless | fringes   (TRAD/TTHI · TABB/
-                                                                     TCON/TCUR/TIND · TFRN)
+      scalar                 lens_units | percent | inverse_lens_units | dimensionless | fringes
+                                                                    (TRAD Code 0/TTHI · TRAD Code 1 ·
+                                                                     TCUR · TABB/TCON/TIND · TFRN)
       surface_tilt_decenter  degrees | lens_units                   (TETX/Y/Z · TEDR/X/Y)
       roll                   degrees | lens_units                   (TARR/X/Y · TRLR/X/Y)
-      sag                    degrees | lens_units                   (TSTX/Y · TSDI/R/X/Y)
-      parameter              dimensionless | None                   (TPAI/TPAR · TEDV)
+      sag                    degrees | lens_units                   (TSTX/Y · TSDI/R/X/Y; TSDI is a
+                                                                     semi-diameter tolerance, not a
+                                                                     sag decenter: the key stays "sag")
+      parameter              None (the parameter's own unit)        (TPAI/TPAR · TEDV)
+      irregularity           fringes | lens_units                   (TIRR · TIRX/Y)
+      zernike                fringes | lens_units                   (TEXI · TEZI)
+      iso                    nm                                      (ISOA-ISOD)
+
+    This table is documentation. The catalogue generates the same facts in ``_tolerance_catalog.units_clause()``
+    (owner round 9: not served in the description, which stays 5381); keep the two in step.
 
     and BOTH default paths walk straight into it: ``_default_tolerances`` authors TRAD +
     TTHI per powered surface and TIND + TABB per glass (all family ``scalar``), while
@@ -2817,6 +2903,7 @@ def _build_envelope(mode, parsed, authored, trials, echoed_trials, full,
     """
     recon = recon or {"ran": [], "refused": [], "unaccounted": []}
     units_agreed, units_ambiguous = _units_by_family(authored)
+    warnings = list(warnings) + _units_unproven_notes(authored)
     spec = _tc._CRITERIA[criterion]
     criterion_units = parsed.get("criterion_units") or spec.units or parsed.get("lens_units")
     # The criterion's own words for the note (the wavefront wording is pinned by the
@@ -2834,14 +2921,17 @@ def _build_envelope(mode, parsed, authored, trials, echoed_trials, full,
             "air gap re-optimized per perturbation by damped least squares "
             "(compensator='dls', cycle cap 3): the wizard's COMP row PARTICIPATES "
             "(compensator_participates=true), proven by the report's own header. The "
-            "numbers are refocused. "
+            "numbers are refocused. Cycle cap 3 is the manual's rough-tolerancing setting "
+            "(convergence is verified only on the Double Gauss), so an unconverged refocus "
+            "reads pessimistic. "
             "Do NOT assume as-built performance is better than these numbers on the "
-            "back-focus axis, and do not compare them with a compensator='paraxial' run."
+            "back-focus axis (that double-counts the refocus), and do not compare them with a compensator='paraxial' run."
         )
     else:
         compensation_note = (
             f"The reported criterion ({criterion_label}) ALREADY includes "
-            "per-perturbation paraxial back-focus refocus (engine default). "
+            "per-perturbation paraxial back-focus refocus (engine default), a conservative "
+            "stand-in for the shop's refocus (paraxial back focus, not best focus). "
             "compensator_participates=false means ONLY user-defined COMP/CPAR operands "
             "are inert headless; it does NOT mean the criterion is un-refocused. "
             "Do NOT assume as-built performance is better than these numbers on the "
@@ -2860,14 +2950,16 @@ def _build_envelope(mode, parsed, authored, trials, echoed_trials, full,
         # refocus (the engine default for a sensitivity/MC run). Derived-constant-true:
         # disclosed so a design agent cannot DOUBLE-COUNT back focus by reading
         # compensator_participates=False as "the numbers are un-refocused, so as-built is
-        # better". (Probe: the TTHI+0.3 criterion matches the BEST-FOCUS value, the
-        # back-focus-change block is non-zero, and the perturbed criterion can sit BELOW
-        # nominal — impossible at a fixed image plane.)
+        # better". (Probe: the TTHI+0.3 criterion matches the BEST-FOCUS value and the
+        # back-focus-change block is non-zero. The flag rests on those two, not on the
+        # perturbed criterion sitting below nominal: a nominal is stationary only in its
+        # design variables and merit, so a below-nominal read is not proof of refocus.)
         "criterion_includes_back_focus_refocus": True,
         "compensation_note": compensation_note,
         # D16/G-UNITS-ECHO: echoed from the report "Units are ..." line (never "mm").
         "lens_units": parsed.get("lens_units"),
         "nominal_criterion": safe_float(parsed["nominal_criterion"]),
+        # wave 1, field 1, monochromatic, current image plane (not the polychromatic value)
         "strehl_nominal": safe_float(strehl_nominal) if strehl_nominal is not None
         else None,
         "state_mutated": state_mutated,
@@ -2931,9 +3023,14 @@ def _build_envelope(mode, parsed, authored, trials, echoed_trials, full,
     base["seed_supported"] = True
     base["monte_carlo"] = parsed["monte_carlo"]
     if base["trials"] < _tc._MIN_STABLE_TRIALS:
+        width = ""
+        yi = (yield_block or {}).get("yield_interval")
+        if isinstance(yi, dict) and yi.get("lo") is not None and yi.get("hi") is not None:
+            width = f" (95 % exact: {yi['lo']:.3f}-{yi['hi']:.3f})"
         warnings.append(
             f"trials={base['trials']} (< {_tc._MIN_STABLE_TRIALS}): the Monte-Carlo "
-            "statistics may be unstable; increase trials for a reliable estimate"
+            f"statistics may be unstable; below {_tc._MIN_STABLE_TRIALS} trials the yield interval is wide{width}; "
+            "20 trials is a smoke test; increase trials for a reliable estimate"
         )
     if yield_block is not None:
         base["yield"] = yield_block
@@ -2967,31 +3064,37 @@ TOLERANCE_SPEC = ToolSpec(
         "pupil": "number",
         "repeats": "number",
         "baseline": "string",
+        "detail": "string",
     },
     description=(
         "mode='sensitivity' gives both-sign changes, "
         "RSS estimate and hotspots[]: the rows grouped by element, "
-        "cemented group or air gap, ranked by share of the RSS with "
-        "contribution in criterion units; join hotspots across runs by key only when "
+        "cemented group or air gap, ranked by contribution (criterion units); "
+        "share is a variance share (of summed squared contributions): removing 17 % cuts the RSS about 9 %; join hotspots across runs by key only when "
         "run_summary.topology_digest is equal, and compare runs only when budget_rule_id, "
         "criterion, compensator and sampling are equal. mode='monte_carlo' gives "
         "mean/std/best/worst + cumulative percentiles (trials, default 20; full=true adds "
-        "per-trial values; threshold adds a yield block, an untraceable or at-push-bound trial failing; capped at 10 s/trial plus 60 s unless cap_s is given, then reason capped, no statistics; an untraceable trial is the stall trigger; criterion='merit' with a DMFS row in the merit and element decenter/tilt rows is refused, merit_dmfs_with_element_tolerances). "
+        "per-trial values; threshold adds a yield block with yield_interval (95 % exact) and p90_interval (hi null below 36 trials), an untraceable or at-push-bound trial failing (a conservative convention); under 200 trials warns, 20 is a smoke test; capped at 10 s/trial plus 60 s unless cap_s is given, then reason capped, no statistics; an untraceable trial is the stall trigger; criterion='merit' with a DMFS row in the merit and element decenter/tilt rows is refused, merit_dmfs_with_element_tolerances). "
         "mode='desensitize' (budget required) is the CONTROL recipe, not the main path: 10 DLS "
         "cycles against the top hotspot's perturbation (TSTX/TSTY/TTHI), then sensitivity again; "
+        "the +- configs sit at the full endpoints (that term weighs about 3-5x its expected size, linear or even); "
+        "desensitize.nominal_change is the nominal cost; compare by contribution, not share; "
         "it CHANGES the prescription (reload to revert); confirm "
         "with monte_carlo dls. mode='pick_push' (budget, cb_group={decenter_mm}) picks the push compensator: "
         "the 3 eligible top decenter/tilt hotspots each get one capped dls_cb_group Monte Carlo on 'merit' "
-        "(trials, default 200; a trial at the push limit fails), ranked by yield under threshold, else by P90; "
-        "1 sensitivity run + up to 3 caps inside a 25 min wall budget. mode='quick_yield' (budget[, baseline]): refocus-only Quick Yield, its own metric; per field (worst = upper bound on all passing), threshold number or list, criterion='composite' = all fields; generally not for use with a push. "
-        "mode='gauge' (budget, threshold, compensator dls|dls_cb_group[, airgap, baseline]): linear-model in-loop screen; monte_carlo keys + per_field. Budget, one "
-        "of: budget={vendor, grade, element_decenter, element_tilt} drives the engine "
+        "(trials, default 200; a trial at the push limit fails), ranked by yield under threshold, else by P90 (near_tie true below 36 trials); the shortlist is a refocus-only wavefront screen, a group outside its top 3 is never judged; "
+        "1 sensitivity run + up to 3 caps inside a 25 min wall budget. mode='quick_yield' (budget[, baseline]): refocus-only Quick Yield, its own metric; per field (worst = upper bound on all passing, same evaluator and compensation), threshold number or list, criterion='composite' = all fields; generally not for use with a push. "
+        "mode='gauge' (budget, threshold, compensator dls|dls_cb_group[, airgap, baseline, detail='summary' drops the per-row tables]): linear-model in-loop screen; monte_carlo keys + per_field. "
+        "Yield is the per-trial worst field over the fields and their mirror and two rotated images (-y, +-x for a +y field) (per_field.images), one compensator set (a house rule, stricter than criterion='wavefront', a field average). "
+        "no_resolved_field_loss is a low-power screen (about 7-15 % family false-refusal rate; an exact test at few discordant builds), not proof that no field lost yield. "
+        "Budget, one "
+        "of: budget={vendor, grade, element_decenter, element_tilt} (lens units/degrees, each applied in X and in Y) drives the engine "
         "tolerance wizard with element decenter/tilt on; tolerances is a list of {type:<TDE "
         "code>, surface, surface2?, code?, param?, roll_surf?, delta>0 | min+max} (pass a "
         "RESOLVED code, never a phrase; range ops need surface2; TEZI/TEXI REQUIRE "
-        "max_term+min_term); or omit both for the legacy default, which has no tilt or "
-        "irregularity rows (include_mechanical=true adds a conservative set). Of the 62 "
-        "catalogue operands, 36 are perturbation operands: 29 in the real-change tier and 7 "
+        "max_term+min_term; term 1 is piston and adds nothing); or omit both for the legacy default, which has no tilt or "
+        "irregularity rows (include_mechanical=true adds a conservative X and Y set). Of the 62 "
+        "catalogue operands, 36 are perturbation operands: 31 in the real-change tier and 5 "
         "that read a structural zero. Ground tolerance intent via "
         "lookup_operand with domain='tolerance' (the structured tolerance catalog); calling "
         "lookup_operand without domain='tolerance' mis-routes to merit operands. For chapter "
@@ -3004,16 +3107,18 @@ TOLERANCE_SPEC = ToolSpec(
         "cb_tilt={group: a hotspot key E<a>-<b>|G<a>-<b>, range_deg: your mechanical range, "
         "never from sensitivity}; 'dls_cb_group' (same rules) takes cb_group={group, decenter_mm?, "
         "tilt_deg?}, at least one, lens units/degrees, mechanical: one group's lateral push and/or tilt; "
+        "+-range per axis, a square box (up to sqrt(2) x range combined); "
         "run_summary.cb_group marks an axis saturated when it hits both bounds; "
         "airgap={surface, travel_mm} (DLS monte_carlo/gauge): an air gap, +-travel_mm; a trial at its limit fails; run_summary.airgap has the nominal shift; "
-        "no other compensator is admitted. Every criterion includes back-focus refocus: do not "
+        "no other compensator is admitted. Every criterion includes back-focus refocus (paraxial by "
+        "default: conservative, not best focus): do not "
         "tell the user as-built is better on that axis. sampling (default 4; 2 under-resolves). A CB/NSC-required "
         "operand is a labeled known_gap (run the rest unless strict=true); "
-        "TMCO analyses the current configuration only. GRIN: TPAR/TPAI take param. "
+        "One configuration is analysed (the tool does not set All): a TMCO on another reads a silent zero. GRIN: TPAR/TPAI take param. "
         "This CLEARS the "
         "Tolerance Data Editor and leaves the prescription untouched (except "
         "mode='desensitize'). Gotcha: tolerance a "
-        "design LOADED from disk via load_design; an unsaved in-memory system gives "
+        "design loaded with load_design; a backslash in the system file path gives "
         "tolerancing_empty_report."
     ),
 )

@@ -2,12 +2,151 @@
 
 All notable changes to **optivibe-mcp**.
 
-Versions are tagged in this repository (`v0.1.0` … `v0.2.7`). Each tag points at the merge
+Versions are tagged in this repository (`v0.1.0` … `v0.2.8`). Each tag points at the merge
 commit that published that version, and every tag was verified against the version literals
 in the tree at that commit.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.8] — 2026-12-13
+
+The headline is **the design brief template** and **the tolerance tool's correctness work**.
+
+`demos/BRIEF-TEMPLATE.md` gains a System purpose section (the application, what sits before and after the lens, the
+stop or pupil, the conjugates, what wins when targets trade) and a Performance spec section (a nominal and an as-built
+target, a yield with its tolerance budget, a design effort), so the agent starts from a form built for the job and
+works to the spec the lens is built against.
+
+In the tolerance tool, each tolerance code serves its manual unit (or none, with a note, where the unit is not
+proven), compensator bounds and the engine's display rounding are handled the way the engine applies them,
+untraceable trials count as failed builds (a conservative convention), and the Monte Carlo and gauge yields come with
+exact 95 % intervals. The gauge also scores the mirrored image points of each user field, and a read-only
+`tolerance-analyst` subagent ships with a hook that keeps it from changing the lens. No tool is added or removed: 96
+OpticStudio tools and the five reference tools.
+
+### Added
+
+- **`demos/BRIEF-TEMPLATE.md`: a System purpose section** (the application, what sits before and after the lens, where
+  the stop or pupil is, the conjugates, and what wins when targets trade), so the agent starts from a form built for
+  the job instead of a general-purpose one. **And a Performance spec section:** the metric, a nominal figure at every
+  field, an as-built figure with a yield and its tolerance budget, a design effort (quick, standard or thorough, with
+  a table), how to push, and "Reviews outrank the stretch": a review finding about the lens's form or proportions is
+  declined only on a measurement that the fix misses the nominal spec itself.
+- **A `tolerance-analyst` subagent** (`.claude/agents/tolerance-analyst.md`): it reads the as-built picture of the
+  loaded lens (sensitivity, gauge, push pick, Quick Yield) and returns a short fixed-form reply, warning when the
+  brief itself caps the lens. Its guard hook, `.claude/hooks/tolerance_analyst_guard.py`, is registered as a
+  PreToolUse hook on the `tolerance` tool and refuses the analyst's `desensitize` and `monte_carlo` calls, so it never
+  changes the lens. The plugin installs both; `design-tolerance-desensitize` dispatches the analyst for the brief-fit
+  check and the yield reads.
+- **The gauge scores the mirrored image fields.** `tolerance(mode="gauge")` scores each simulated build at the user
+  fields and at their -y and ±x images (modelled by symmetry), with one compensator set over all of them. The reply
+  gains `per_field.images`, `worst_image` and `paired.images`, and the served yield is each build's worst over every
+  field and image. Tolerance rows the images cannot score (an x or y tilt or decenter row without its partner, for
+  example) are refused before the run, and a paired read against a lens measured with another field table or an older
+  gauge model is served as independent, with the reason.
+- **How the gauge compares with the Monte Carlo.** The gauge was graded against OpticStudio's own Monte Carlo on two
+  versions of one 10x demo lens (2000 builds per lens). It ranks the two as the Monte Carlo does; the reading at the
+  user fields alone agrees too, so that check does not test the image fields. A per-lens check of the image fields'
+  effect failed on one lens, and it has not been re-scored. Part of that gap came from the Monte Carlo itself: with
+  its optimizer capped at three cycles, it read worst-field yields about 1.5 to 3 points below a ten-cycle run
+  (whether ten cycles converges is not measured). The rest came from the gauge reading the user fields low. Against
+  the ten-cycle Monte Carlo (500 builds per lens, one standard error about 1.6 to 2.1 points), the gauge reads under 1
+  point low with the image fields and about 3 points low at the user fields.
+- **`tolerance(mode="gauge", detail="summary")`** returns the reply without its per-row tables, with their counts in
+  `dropped`; the yield and the pairing are unchanged. Without `detail` the reply is as before.
+- **Run viewer: a Yield tab** with the gauge yield's trend and table tied to the saved lens, its 95 % interval as a
+  bar, Quick Yield in its own table (it is not comparable), and the `yield_target` from `bounds.json` as a line. **A
+  Brief tab** shows the run's `PROMPT.md` (or `brief.md`), so a headless run can be watched against its brief.
+- **`OPTIVIBE_REFERENCE_DATA_DIR`**: when the reference package folder lacks its built operand catalogs or manual
+  index (an export without them, for example), the reference tools, the merit-catalog lookups and `optivibe-doctor`
+  read the same files from the folder this variable names. The package's own copy always wins. With neither, the
+  "unavailable" replies name the variable.
+- **Own-words descriptions** for the ten tolerance codes the manual extract never covers (SEED, STAT, MPVT, TMCO,
+  TCMU, TCIO, TCEO, TNMA, TNPS, TSDI), served by `lookup_operand(domain="tolerance")` with a manual page pointer. A
+  description from your own manual extract still wins where it has one.
+- **A demo, `demos/demo-0-2-8`**: six unattended runs from a brief (a 10x objective, three 16 mm camera lenses, a
+  dual-band scan lens and a 25 mm f/1.0 LWIR lens), five of them judged as built by an independent Monte Carlo judge,
+  each yield on its own tolerance table, with each lens's shortcomings. The briefs and the delivered lens files ship
+  with it.
+
+### Changed
+
+- **The gauge solves its compensators inside their travel** instead of clipping them. A build proven to fail at a
+  limit counts in `solve.n_certified_at_limit`; an undecided one fails, is flagged and counts in
+  `solve.n_straddle_failed`. The gauge now refuses, before any run, a lens whose field normalization is not radial or
+  whose pupil is apodized or obscured (`gauge_scope`). Its bias note states each cause with its sign and that the net
+  direction is not measured, and a `composite_floor_admitted` warning names a lens admitted on the absolute floor
+  alone.
+- **`include_mechanical=True`** adds tilt and decenter on both axes (TETX, TETY, TEDX, TEDY) beside TIRR on each
+  glass-bearing interior surface, so the gauge finds each row's partner. A glass element that touches the image
+  surface gets TIRR only, and a `mechanical_default_partial` warning names it.
+- **Tolerance rows are validated as the engine accepts them**: a tilt or decenter row on one surface (surface equal to
+  surface2) is accepted, and a reversed pair is still refused; a single delta on TSDR, TEDR, TARR or TRLR means 0 to
+  delta, and a negative Min there is refused (`negative_min`); TPAR and TPAI are supported.
+- **`lookup_operand(domain="tolerance")`**: "surface power" and "test plate" find TFRN; "test plate radius" still
+  finds TRAD.
+- **Served tolerancing text**: the paraxial refocus is called a conservative stand-in, not best focus; a run analyses
+  the current configuration only.
+- **`design-tolerance-desensitize`** keeps a step on a paired read with its noise, not on a noisy maximum: the yield
+  difference less two standard errors must be no worse than -0.3 points, and no field or mirror point may show a
+  loss. It reports the yield with its exact 95 % interval, and says the gauge may read above or below the judge.
+- **`optimize-loop`**: a form, proportion or "hard to tolerance" review finding outranks any target beyond the
+  nominal spec; it is declined only on a stated measurement that the fix misses the nominal spec itself.
+- **The yield Stop** in the review hook reads the promoted lens's latest gauge read, not the best read of the run.
+- **Demos**: the tolerance pages are corrected to what their yields and shares show, and they state that the judge
+  reads four field points, on the axis and along +y only.
+
+### Fixed
+
+- **Units, per tolerance code**: TRAD follows each row's Code (0 lens units, 1 percent; any other Code serves no unit
+  and a `units_unproven` warning), TCUR is inverse lens units, ISOA to ISOD are nm, TIRX, TIRY and TEZI are lens
+  units, and TPAR takes its parameter's unit and TPAI the inverse (both serve no unit, with a note). The gauge
+  applies a percent TRAD as a percent of the radius, and refuses a plano radius or an unknown Code.
+- **Compensator bounds and display rounding**: Curvature and Conic compensators are read from the report (they were
+  dropped), and an unrecognised compensator line refuses the run. A compensator range that reads back rounded for
+  display (0.0125 as 0.013) is accepted with a `compensator_value_rounded` warning instead of refused, and the
+  requested value stays the bound: the rule id, the at-bound counts and the air-gap travel all use it.
+- **The restore check** compares each value relative to itself, so a small asphere coefficient that did not restore
+  is caught.
+- **Hotspots for every vendor**: the ranked hotspots are no longer withheld for `vendor="Asphericon"`. A row whose
+  unit is unproven still ranks, with `per_unit` null.
+- **Yield intervals and the low-trial warning**: the yield is served with `yield_interval` (exact Clopper-Pearson, 95
+  %) and the P90 with `p90_interval`, whose upper end is null, with `hi_reason`, below 36 trials. `near_tie` is set,
+  with a reason, below 36 trials when the push pick ranks by P90; the gauge's paired yield difference uses an exact
+  McNemar test when the discordant builds are few, with its `p_value`; a Monte Carlo under 200 trials warns with the
+  interval's width.
+- **Untraceable trials and the empty-report cause**: a Monte Carlo whose report lists untraceable trials was refused
+  as truncated. Each untraceable trial now counts as a failed build (`mc_trials_untraceable`). This is OptiVibe's
+  conservative convention: the engine's own statistics leave those trials out, and the reply marks them as covering
+  the traced trials only. When the engine writes no report, the reply names the cause found so far: a backslash or
+  mixed separators in the system file path.
+- **Desensitize shares as variance shares**: hotspots are ranked by contribution, and `share` is named a share of the
+  squared budget (removing a 17 % share lowers the RSS by about 9 %). `desensitize` serves the top hotspot's
+  `contribution` before and after and the nominal cost as `desensitize.nominal_change`; compare by contribution, not
+  share.
+- **Run viewer rays**: the layout sketch draws rays for an F/# aperture, for paraxial or real image-height fields, and
+  for a lens whose object is at a finite distance. A field it cannot solve draws unaimed, and the rest still draws.
+- **Run viewer robustness**: malformed note rows are skipped, an unreadable page answers with an error, an all-empty
+  RMS shows a dash rather than 0.000, the call-duration row the server logs during a slow tool no longer counts as a
+  lens edit, and a refused gauge status fits its column.
+- **The plugin's session notice** reads `.claude.json` from `CLAUDE_CONFIG_DIR` when that variable is set, and names
+  the file it read.
+- A lost engine connection while reading spot units is reported as a lost connection instead of "unknown" units.
+- Correction to 0.2.3: "the engine does not apply compensator bounds" holds only when the tolerancing criterion is a
+  user-defined merit function or a user script, or the compensator control is Paraxial Focus (OpticStudio manual 7.6.4
+  and 7.2.1.2.2). Under other criteria the bounds are soft: the engine may cross them. In one 8-trial run on the 10x
+  with the RMS wavefront criterion, a ±0.005 push-compensator range was crossed by at most 0.69 % of its span. Either
+  way, OptiVibe counts a trial at or past a push or air-gap compensator's range as a failed build.
+
+### Removed
+
+- **The zoom-20x and local-model-10x demos** leave the demos folder, with the zoom seed only they used. Older entries
+  keep their links as history. The README's demo table drops their rows and the opus-chains-0-2-6 row; that page
+  stays in the demos folder.
+- **Gauge keys `gauge.wilson` and `n_failed_far_past_bound`**: the compensator solve above replaces the far-past
+  count, and `yield_interval` replaces the Wilson interval. The `radius_unit_unverified` warning is gone with the
+  per-Code units.
 
 ## [0.2.7] — 2026-12-07
 
@@ -50,7 +189,8 @@ results are not expert verified. The tool count is 96.
 - The MCP `initialize` reply reports optivibe-mcp's own version, not the MCP library's.
 - Replacing a saved PNG that the run viewer is reading is retried briefly instead of failing on Windows.
 - A dead engine channel is served as `session_closed` instead of an ordinary tool error.
-- The gauge judges an admitted nominal offset against its threshold.
+- The gauge refuses a lens whose nominal offset (the admitted gap, in squared RMS, between its model's nominal and
+  the engine's) is more than 10 % of the squared threshold. The offset is not applied to each trial's value.
 - The interaction-log address scrub rewrites only object reprs, never user text.
 - The glass clock makes no time-fit claim without a successful trial.
 - Run viewer display: a rounded negative zero prints as 0.000, an unknown thermal base is omitted, and an empty run
@@ -99,8 +239,9 @@ unchanged.
   dispatch their reviewer by type and reuse it for the next review; `optimize-loop` reads colour with `colour-reader`
   and holds at most two colour rows in the merit, as limits. The skills are examples: combine them as a design needs.
 - **The tolerance gauge** admits a lens whose composite and native readings differ by at most 5 % or by at most
-  2e-4 waves², so a near-perfect lens is no longer refused for a tiny gap. A refusal states both gaps and points to
-  `mode="sensitivity"`.
+  2e-4 waves², so a lens with a small nominal is no longer refused for a small absolute gap. That floor admits more
+  than a 5 % gap at any nominal under about 0.044 waves RMS (about 12 % at 0.028 waves), and a gap of 100 % or more
+  under about 0.014 waves. A refusal states both gaps and points to `mode="sensitivity"`.
 - **`set_zoom`** checks an array's reach against each zoom configuration's own apertures
   (`reach_apertures.basis` is `per_config_semi_diameters_except_image`). The configuration-1 semi-diameter hold and
   `held_mce_rows` are removed.
@@ -197,7 +338,8 @@ each change with it. Monte Carlo takes a seed. The tool count is unchanged.
   field), and `yield` is the per-trial worst field, the judge's statistic. `baseline=<id>` pairs a candidate with its
   parent: a `paired` block with a `verdict` (`gain`, `loss` or `tie`), `d_yield`, `d_p90` and per-field `d_yield`,
   each with an SE and `resolved`. The server keeps the last 16 results. It is an in-loop evaluator and may read above
-  the judge: compare it candidate against parent only. The native Monte Carlo stays the judge.
+  or below the judge: compare it candidate against parent only, which cancels that bias only when it is the same
+  for both lenses. The native Monte Carlo stays the judge.
 - **`tolerance(mode="monte_carlo", seed=N)`** takes a positive integer seed: two reads with the same seed share their
   draws. The result carries `seed` and `deterministic` (true only when the seed row read back), and a seeded yield
   block says `pairing: "common_draws"`. A seed on another mode, a non-positive or non-integer seed, or a seed given
@@ -312,8 +454,8 @@ can desensitize a design. The tool count is unchanged.
   `"spot"` or `"merit"`; `compensator` picks `"paraxial"` (back focus) or `"dls"` (a back-focus
   compensator optimized for up to 3 cycles). Every successful result carries a `run_summary`.
 - **Sensitivity results name the hotspots** (`hotspots[]`): elements, cemented groups and air
-  gaps, keyed by surface range, with each one's share of the error budget from the engine's own
-  root-sum-square. The list is withheld, with the reason, whenever the coverage is not provably
+  gaps, keyed by surface range, with each one's share of the squared error budget (a variance share) from the
+  engine's own root-sum-square. The list is withheld, with the reason, whenever the coverage is not provably
   complete.
 - **Group compensators for Monte Carlo.** `compensator="dls_cb_group"` with
   `cb_group={group, decenter_mm, tilt_deg}` lets a lens group decenter (and tilt) to compensate;
@@ -851,6 +993,7 @@ A housekeeping release: no new tools.
 
 - Initial public release of optivibe-mcp.
 
+[0.2.8]: ../../compare/v0.2.7...v0.2.8
 [0.2.7]: ../../compare/v0.2.6...v0.2.7
 [0.2.6]: ../../compare/v0.2.5...v0.2.6
 [0.2.5]: ../../compare/v0.2.4...v0.2.5

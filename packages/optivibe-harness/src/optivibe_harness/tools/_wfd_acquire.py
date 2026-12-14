@@ -45,6 +45,7 @@ RSS_REL = 0.02                  # gauge RSS vs native RSS
 SYMMETRY_REL = 1e-6             # nominal mirror / rotated RWCE vs the user value
 PUSH_CHECK_REL = 0.05           # push column vs the TEDX/TEDY row column: warn above this
 RWCE_RING = 6
+CENTER_RHO = (0.06, 0.12)       # D53 (i): the inner pupil radii of the centre check (the sampling nodes start at rho = 0.184)
 TFRN_SIGN = -1.0                # P1b: swapped against the native min/max pairing on all three TFRN rows
 OFFSET_TOL = 1e-6               # MaterialOffset read-back, relative (the read-back is display-rounded to 7 digits)
 TOP_N = 10                      # the top rows by share that may not flip sign
@@ -218,8 +219,40 @@ def row_contribution(row):
     return math.sqrt((float(lo) ** 2 + float(hi) ** 2) / 2.0)
 
 
-def classify_rows(rows, nominal):
-    """Sensitivity rows -> pack row skeletons, or ``_Refuse``. ``mode`` is edit / fold, ``width`` per locked 3.3."""
+def trad_code_of(r, trad_units=None):
+    """The Code of a TRAD sensitivity row (0 = lens units, 1 = percent of the nominal radius), or ``_Refuse``.
+
+    The authored row is the first-hand source: ``trad_units`` is ``{surface: units}`` from the run's ``authored_operands``,
+    whose unit is ``units_for(meta, Code)`` read from the TDE row's own Code cell (``percent`` = Code 1, ``lens_units`` =
+    Code 0). When it names the surface it decides, and the report's Surf2 column is not consulted (whether that column
+    prints a Code-1 row's Code is not proven); a unit that is neither (a Code other than 0 or 1, or a surface authored
+    twice with different Codes) refuses ``trad_code_unproven``. With no authored list the Surf2 column is the Code (0 or
+    1; blank is the cell's default 0, the Code-0 assumption: a length in lens units, what the gauge always did); any
+    other value refuses.
+    """
+    surface, col = r.get("surface"), r.get("surface2")
+    if trad_units is not None and surface in trad_units:
+        code = {"lens_units": 0, "percent": 1}.get(trad_units[surface])
+        if code is None:
+            raise _Refuse("gauge_row_unmapped", "TRAD on surface %s: the authored row's unit is %r, so its Code is not 0 (lens "
+                          "units) or 1 (percent of the radius); run it native" % (surface, trad_units[surface]),
+                          reason="trad_code_unproven")
+        return code
+    if col is None:
+        return 0
+    if isinstance(col, int) and not isinstance(col, bool) and col in (0, 1):
+        return col
+    raise _Refuse("gauge_row_unmapped", "TRAD on surface %s carries Code %r: only Code 0 (lens units) and Code 1 (percent of "
+                  "the radius) are modelled; run it native" % (surface, col), reason="trad_code_unproven")
+
+
+def classify_rows(rows, nominal, trad_units=None):
+    """Sensitivity rows -> pack row skeletons, or ``_Refuse``. ``mode`` is edit / fold, ``width`` per locked 3.3.
+
+    A TRAD row under Code 1 (percent) carries ``trad_code: 1``; every other row, Code-0 TRAD included, has no such key (so a
+    pack without a percent row is byte-identical to before, and so is its sha / ``gauge.id``). ``edit_for`` reads a missing
+    key as Code 0.
+    """
     g = _g()
     out, shares_sq = [], []
     for r in rows:
@@ -249,6 +282,8 @@ def classify_rows(rows, nominal):
                "native": {"w_lo": w_lo, "w_hi": w_hi, "change_lo": (r.get("min") or {}).get("change"),
                           "change_hi": (r.get("max") or {}).get("change")},
                "c2": None, "gate": {"err_lo": None, "err_hi": None, "verdict": None}}
+        if code == "TRAD" and trad_code_of(r, trad_units) == 1:
+            row["trad_code"] = 1          # only a percent row carries it: a Code-0 pack stays byte-identical (same sha)
         out.append(row)
         shares_sq.append(row_contribution(r) ** 2)
     total = math.fsum(shares_sq)
@@ -284,7 +319,8 @@ def attach_folds(rows, nominal):
 
 def derive_layout(rows, push=None):
     """``{groups, surfaces}``: the group spans (rows plus the push group) and the TSTX/TSTY surfaces; refuses an overlap
-    (``gauge_scope``) or a row whose partner is missing (``gauge_not_symmetric``)."""
+    (``gauge_scope``), a row whose partner is missing or a pair with one zero-width row (``gauge_not_symmetric``), or a fixed-width
+    tilt/decenter row (``gauge_scope``, ``fixed_asymmetric_row``): the image model (``_wfd_gauge.image_scope_rows``) cannot score them."""
     groups = {(r["surface"], r["surface2"]) for r in rows if r["code"] in GROUP_CODES}
     if push is not None:
         groups.add((int(push["a"]), int(push["b"])))
@@ -294,12 +330,9 @@ def derive_layout(rows, push=None):
         if g2[0] <= g1[1]:
             raise _Refuse("gauge_scope", "the element ranges %s and %s overlap; the layout inserts disjoint groups only"
                           % (list(g1), list(g2)), reason="overlapping_groups")
-    have = {(r["code"], r["surface"], r["surface2"]) for r in rows}
-    missing = sorted("%s|%s|%s" % (x, s, s2) for (x, s, s2) in have if PARTNERS.get(x)
-                     and (PARTNERS[x], s, s2) not in have)
-    if missing:
-        raise _Refuse("gauge_not_symmetric", "the X rows %s have no Y partner on the same surfaces; the composite's "
-                      "symmetry map needs both" % missing)
+    bad = _g().image_scope_rows(rows)        # the image fields rotate each tilt/decenter row into its partner (3.3)
+    if bad is not None:
+        raise _Refuse(bad["error_family"], bad["message"], reason=bad.get("reason"))
     return {"groups": ordered, "surfaces": sorted(surfaces)}
 
 
@@ -552,7 +585,7 @@ class Rig:
             return self.edit_material_offset(row["surface"], value if code == "TIND" else 0.0,
                                              value if code == "TABB" else 0.0)
         if code == "TRAD":
-            return self.edit_radius_delta(row["surface"], value)
+            return self.edit_radius_delta(row["surface"], value, row.get("trad_code", 0))
         if code == "TFRN":
             if not _finite(twav_um):
                 raise _Refuse("gauge_input", "TFRN needs the wizard's TWAV test wavelength and it was not read")
@@ -603,12 +636,25 @@ class Rig:
                 raise _Refuse("state_mutated", "surface %d: the material did not return to %s" % (s, mat0))
         return Edit(apply, restore, failures)
 
-    def edit_radius_delta(self, s, delta):
+    def edit_radius_delta(self, s, delta, code=0):
+        """TRAD: the radius moves by ``delta`` lens units (Code 0) or by ``r0 * delta / 100`` (Code 1, percent of the radius).
+
+        Code 0 is also what a row without a ``trad_code`` is taken to be. A plano or non-finite radius refuses
+        (``gauge_row_unmapped`` / ``trad_flat_radius``): r0 + delta of an infinite radius changes nothing, and a percent of
+        it is not a length.
+        """
         i = self.map.cur[s]
         r0 = float(self.lde.GetSurfaceAt(i).Radius)
+        if code not in (0, 1) or isinstance(code, bool):
+            raise _Refuse("gauge_row_unmapped", "TRAD on surface %d carries Code %r: only Code 0 and 1 are modelled" % (s, code),
+                          reason="trad_code_unproven")
+        if not _finite(r0) or r0 == 0.0:
+            raise _Refuse("gauge_row_unmapped", "TRAD on surface %d: the radius is plano or not finite (%r), so a radius "
+                          "tolerance has nothing to move; run it native" % (s, r0), reason="trad_flat_radius")
+        step = r0 * float(delta) / 100.0 if code == 1 else float(delta)
 
         def apply():
-            self.lde.GetSurfaceAt(i).Radius = r0 + float(delta)
+            self.lde.GetSurfaceAt(i).Radius = r0 + step
 
         def restore():
             self.lde.GetSurfaceAt(i).Radius = r0
@@ -690,6 +736,18 @@ def read_state(ctx):
                       "wavefronts only", reason="vignetted_node")
     opd = np.array([r["opd"] for r in res], float).reshape(len(ctx.fields) * len(ctx.waves), n)
     return (opd @ ctx.weighted).reshape(len(ctx.fields), len(ctx.waves), T)
+
+
+def pupil_center_check(ctx):
+    """D53 (i): one batch trace at the nominal at rho = 0 (once) and at rho in ``CENTER_RHO`` on 4 arms (9 rays per field and
+    wave), inside the innermost Gauss-Legendre ring the read samples (rho = 0.184). Any errored or vignetted ray refuses
+    ``gauge_scope`` / ``obscured_pupil``: a central obscuration is invisible to the read's own nodes."""
+    pts = [(0.0, 0.0)] + [(r * c, r * s) for r in CENTER_RHO for c, s in ((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0))]
+    rays = [(w["wave"], f["hx"], f["hy"], px, py) for f in ctx.fields for w in ctx.waves for px, py in pts]
+    res = ctx.trace(rays)
+    if len(res) != len(rays) or any(r["err"] or r["vig"] for r in res):
+        raise _Refuse("gauge_scope", "a ray through the pupil centre (rho <= %g) was errored or vignetted; the gauge reads an "
+                      "unobscured pupil only" % max(CENTER_RHO), reason="obscured_pupil")
 
 
 def paraxial_focus(ctx):
@@ -827,7 +885,14 @@ def row_gate(pack, nominal, native_rss=None):
     if delta0 is not None:
         pack["composite"]["delta0_rms2"] = delta0
         warnings.append("composite_delta0: the nominal composite is %.2f %% off the native value; delta0 = %.3e waves^2 "
-                        "is added to the composite bookkeeping" % (100 * rel, delta0))
+                        "(native^2 - composite^2) is recorded in the pack, not added to each trial's value, so the gauge yield "
+                        "reads %s (if the nominal offset carries over to the trials; positive delta0, composite below native, "
+                        "reads high, negative low)"
+                        % (100 * rel, delta0, "high" if delta0 > 0 else "low"))
+        if rel > g.DELTA0_REFUSE and abs(delta0) <= g.DELTA0_FLOOR_RMS2:
+            warnings.append("composite_floor_admitted: the nominal composite is %.2f %% off the native value (over the %.0f %% "
+                            "relative limit), admitted on the absolute floor alone: gap %.3e waves^2 <= the %.0e waves^2 floor"
+                            % (100 * rel, 100 * g.DELTA0_REFUSE, abs(delta0), g.DELTA0_FLOOR_RMS2))
         comp0 = float(gauge_composite(pack, x0)[0])
     gated, flips, errs = [], [], {}
     idx = _row_index(pack)
@@ -974,6 +1039,20 @@ def airgap_carrier_guard(rig, airgap):
     return carrier
 
 
+def trad_units_of(sens_env):
+    """``{surface: units}`` of the TRAD rows in the run's ``authored_operands``; a surface authored twice with different
+    units maps to ``"ambiguous"``. None when the envelope carries no authored list (the Code then comes from the report)."""
+    authored = sens_env.get("authored_operands")
+    if not isinstance(authored, list):
+        return None
+    out = {}
+    for e in authored:
+        if isinstance(e, dict) and e.get("type") == "TRAD":
+            s, u = e.get("surface"), e.get("units")
+            out[s] = u if out.get(s, u) == u else "ambiguous"
+    return out
+
+
 def acquire_pack(session, sens_env, *, push=None, cap_s=None, budget=None, rig_factory=None, airgap=None):
     """Acquire one ``wfd_pack v1`` for the loaded lens, or return a refusal dict (``ok: False``). Never raises.
 
@@ -991,13 +1070,14 @@ def acquire_pack(session, sens_env, *, push=None, cap_s=None, budget=None, rig_f
         nominal = sens_env.get("nominal_criterion")
         if not rows_in or not _finite(nominal):
             return refusal("gauge_input", "the sensitivity envelope carries no rows or no finite nominal criterion")
-        rows = classify_rows(rows_in, float(nominal))
+        rows = classify_rows(rows_in, float(nominal), trad_units_of(sens_env))
         attach_folds(rows, float(nominal))
         if push is not None:
             push_pars(push)                      # a malformed push refuses before a rig is built
         layout = derive_layout(rows, push)
         rig = (rig_factory or Rig)(session, cap_s)
         fields, waves = rig.tables()
+        pupil_center_check(rig)                  # D53 (i): the centre rays, once, before anything is written
         reads = wizard_reads(rig.system, budget) if budget is not None else {"twav_um": None, "comp": None}
         if any(r["code"] == "TFRN" and r["width"] != "zero" for r in rows) and not _finite(reads["twav_um"]):
             return refusal("gauge_input", "TFRN rows are present and the wizard's TWAV test wavelength was not read")
@@ -1141,10 +1221,7 @@ def _walk(rig, rows, layout, push, reads, comp, fields, waves, sens_env, nominal
         "composition": {"variant_id": "own_drop", "params": {}},
         "composite": {"rule": "rot4/rms/points", "delta0_rms2": None},
         "symmetry": {"rotational": True,
-                     "partners": [[k, _partner_key(k, keyed)] for k, r in keyed.items() if r["code"] in PARTNERS
-                                  and _partner_key(k, keyed) is not None],
-                     "mirror_sign": {k: (-1 if r["code"] in MIRROR_FLIP else 1) for k, r in keyed.items()},
-                     "rot_sign": _rot_signs(keyed)},
+                     **symmetry_maps(keyed)},
         "rows": pack_rows,
         "z0": _ls(z0), "bfl0": bfl0,
         "columns": columns,
@@ -1185,6 +1262,15 @@ def _push_block(push, pars):
     if 3 in pars:
         out["tilt_deg"] = pars[3]
     return out
+
+
+def symmetry_maps(keyed):
+    """The pack's ``symmetry`` maps: ``partners`` (each X row with its Y row), ``mirror_sign`` (every row) and ``rot_sign`` (the
+    rows of a pair). One builder for the acquisition and the tests, so a pair the walk keeps always has its maps."""
+    return {"partners": [[k, _partner_key(k, keyed)] for k, r in keyed.items() if r["code"] in PARTNERS
+                         and _partner_key(k, keyed) is not None],
+            "mirror_sign": {k: (-1 if r["code"] in MIRROR_FLIP else 1) for k, r in keyed.items()},
+            "rot_sign": _rot_signs(keyed)}
 
 
 def _rot_signs(keyed):

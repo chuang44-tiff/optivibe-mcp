@@ -69,6 +69,17 @@ def _stamp(path):
     return (st.st_mtime_ns, st.st_size)
 
 
+def _catalog_path(catalog_build):
+    """The merit catalog the reference dispatcher reads: the package copy, else the same
+    file in the reference's configured data folder (an older reference: the package copy)."""
+    path = catalog_build.CATALOG_JSON_PATH
+    try:
+        from optivibe_reference import _paths
+        return _paths.reference_data_path(path)
+    except (ImportError, AttributeError):
+        return path
+
+
 def _conn_locked(catalog_build):
     """Return a usable catalog connection, or None. Caller holds _LOCK.
 
@@ -87,7 +98,7 @@ def _conn_locked(catalog_build):
     grounding call, which is not worth it.
     """
     global _CACHE
-    path = catalog_build.CATALOG_JSON_PATH
+    path = _catalog_path(catalog_build)
     if not os.path.isfile(path):
         _CACHE = None                     # cold clone / public release: the normal case
         return None
@@ -98,7 +109,7 @@ def _conn_locked(catalog_build):
 
     for _attempt in (0, 1):               # one retry, then give up rather than guess
         before = _stamp(path)
-        conn = catalog_build.open_catalog()
+        conn = catalog_build.open_catalog(":memory:", path)
         after = _stamp(path)
         if before == after:
             previous = _CACHE

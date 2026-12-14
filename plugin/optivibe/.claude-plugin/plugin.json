@@ -1,6 +1,6 @@
 {
   "name": "optivibe",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "description": "Lens design automation for Zemax OpticStudio: a typed-tool MCP server, design skills and review agents. Needs your own OpticStudio licence.",
   "author": {
     "name": "The OptiVibe Authors"

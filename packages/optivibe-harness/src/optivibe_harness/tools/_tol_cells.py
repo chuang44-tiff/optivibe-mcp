@@ -31,7 +31,7 @@ live ``ArgumentException``):
 """
 import math
 
-from ._tolerance_common import ToleranceError
+from ._tolerance_common import ToleranceError, readback_display_rounded
 
 
 _RUN = "tolerancing_run"
@@ -137,26 +137,30 @@ def _read_value(cell, kind, header):
         ) from exc
 
 
-def _verify(header, intended, actual):
-    """Read-back oracle: a silent no-op / rejected write -> ``tolerancing_run`` (G-CELL).
+def _verify(header, intended, actual, display_rounded=False):
+    """Read-back oracle: a no-op, rejected or coarsened write -> ``tolerancing_run`` (G-CELL).
 
     A double-cell compares with a tight tolerance (float round-trip); an int-cell
     compares exactly. A ``nan`` never equals itself, so a non-finite slipping through
     would fail here too (defense in depth — but the coercers already reject non-finite).
+    ``display_rounded=True`` (the compensator Min/Max cells only: CPAR and COMP read back 0.0125 -> 0.013, A3 probe,
+    owner round 10) also accepts the request as the cell displays it (``readback_display_rounded``); a zero, a sign
+    flip or a value beyond display rounding still refuses. The element rows keep the default (p260 O8).
     """
     if isinstance(intended, float):
         ok = (
             actual is not None
             and math.isfinite(actual)
             and math.isclose(actual, intended, rel_tol=1e-9, abs_tol=1e-12)
-        )
+        ) or (display_rounded and readback_display_rounded(intended, actual))
     else:
         ok = actual == intended
     if not ok:
         raise ToleranceError(
             f"TDE cell {header!r} write did not read back: wrote {intended!r}, read "
-            f"{actual!r} — the engine silently rejected the write (a no-op / "
-            "wrong-cell miswrite), refusing rather than shipping an unverified cell",
+            f"{actual!r} — the engine did not hold the written value (a rejected write, a no-op, "
+            "a wrong-cell miswrite, or a value read back coarser than the one written), "
+            "refusing rather than shipping an unverified cell",
             family=_RUN,
         )
 
@@ -216,12 +220,13 @@ def write_int_cell(op, cell_spec, value):
     return actual
 
 
-def write_double_verified(op, col, header, value):
+def write_double_verified(op, col, header, value, display_rounded=False):
     """Write ``value`` into the operand's DOUBLE cell at ``col`` (Header-matched, read-back).
 
     The Min/Max (and any other Double VALUE) channel: Header-match + DataType-must-be-
     Double + reject bool/non-number/non-finite + write ``DoubleValue`` + read-back
-    verify (a silent no-op -> ``tolerancing_run``). Returns the read-back float.
+    verify (a silent no-op -> ``tolerancing_run``). Returns the read-back float. ``display_rounded=True`` is the
+    compensator Min/Max opt-in (see ``_verify``); every other caller stays strict.
     """
     cell = _get_cell(op, col)
     live_header = _read_header(cell)
@@ -243,7 +248,7 @@ def write_double_verified(op, col, header, value):
     coerced = _coerce_double(live_header, value)
     _write_kind(cell, "double", live_header, coerced)
     actual = _read_value(cell, "double", live_header)
-    _verify(live_header, coerced, actual)
+    _verify(live_header, coerced, actual, display_rounded)
     return actual
 
 

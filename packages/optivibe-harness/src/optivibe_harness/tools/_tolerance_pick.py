@@ -152,6 +152,54 @@ def p90_interval(values):
     return [s[lo - 1], s[hi - 1]]
 
 
+FINITE_P90_FROM_N = 36   # 1 - 0.9^n >= 0.975 first holds at n = 36: below it no two-sided 95 % P90 interval has an upper end
+
+
+def p90_rank_ci(n):
+    """One-based ``(l, u)`` order-statistic ranks of the exact 2.5 %-tail 95 % interval for the true P90 of ``n`` trials
+   . With B ~ Binomial(n, 0.9) the count of trials below the P90, ``l`` is the largest rank with
+    P(B <= l - 1) <= 0.025 and ``u`` the smallest with P(B >= u) <= 0.025. ``u`` is None below n = 36: unbounded above;
+    ``l`` is None when even rank 1 fails (P(B <= 0) = 0.1 ** n > 0.025, i.e. n = 1)."""
+    lg = math.lgamma(n + 1)
+
+    def pmf(k):                                     # log space: comb(n, k) overflows a float and 0.1 ** n underflows
+        return math.exp(lg - math.lgamma(k + 1) - math.lgamma(n - k + 1) + k * math.log(0.9) + (n - k) * math.log(0.1))
+    lower, running = None, 0.0
+    for r in range(1, n + 1):
+        running += pmf(r - 1)                       # P(B <= r - 1)
+        if running <= 0.025:
+            lower = r
+    upper, tail = None, 0.0
+    for r in range(n, 0, -1):
+        tail += pmf(r)                              # P(B >= r)
+        if tail <= 0.025:
+            upper = r
+        else:
+            break
+    return lower, upper
+
+
+def p90_ci(s):
+    """``[lo, hi]`` of the sorted values ``s`` at the exact-tail ranks; ``hi`` is None while unbounded (n < 36)."""
+    lower, upper = p90_rank_ci(len(s))
+    return [None if lower is None else s[lower - 1], None if upper is None else s[upper - 1]]
+
+
+def p90_interval_served(s):
+    """The ONE served ``p90_interval``: ``{lo, hi, method, confidence, hi_unbounded_below_n[, hi_reason]}`` on
+    the sorted values ``s`` at the exact-tail ranks. ``lo`` is None when even rank 1 has P(B <= 0) > 0.025 (n = 1);
+    ``hi`` is None (or +inf from failed trials, null after ``_clean``) with a ``hi_reason``."""
+    n = len(s)
+    lower, upper = p90_rank_ci(n)
+    lo = None if lower is None else s[lower - 1]
+    hi = None if upper is None else s[upper - 1]
+    out = {"lo": lo, "hi": hi, "method": "order_statistic", "confidence": 0.95, "hi_unbounded_below_n": FINITE_P90_FROM_N}
+    if hi is None or not _finite(hi):
+        out["hi_reason"] = ("fewer than %d trials" % FINITE_P90_FROM_N if n < FINITE_P90_FROM_N
+                            else "failed trials above the rank")
+    return out
+
+
 def stats(values, at_bound, threshold):
     """Yield / P90* / mean / spread of one candidate's trials. A failure is an at-bound or unreadable trial."""
     n = len(values)
@@ -163,7 +211,8 @@ def stats(values, at_bound, threshold):
     return {"n_trials": n, "n_at_bound": sum(1 for flag in at_bound if flag), "n_pass": n_pass,
             "yield": None if n_pass is None else n_pass / n,
             "p90": s[(9 * n + 9) // 10 - 1],                     # nearest rank, ceil(0.9 n) in integers
-            "p90_interval": p90_interval(s),
+            "p90_interval": p90_interval_served(s),               #: the one meaning, exact-tail ranks
+            "p90_ci": p90_ci(s),                                  # [lo, hi] of the same ranks; hi None below n = 36
             "mean": math.fsum(finite) / len(finite) if finite else None,
             "rel_spread": rel_spread(values)}
 
@@ -246,7 +295,11 @@ def classify(env, merit_before, *, threshold=None, diff_ok=True):
 # rank (spec 3.8), pure
 # --------------------------------------------------------------------------- #
 def rank(candidates, threshold):
-    """Order the JUDGED candidates and report the noise: ``{rank_by, basis, order, chosen, tied_with, near_tie, margin}``."""
+    """Order the JUDGED candidates and report the noise: ``{rank_by, basis, order, chosen, tied_with, near_tie, margin}``.
+
+    P90 ranking: two candidates tie when ``|P90(a) - P90(b)| <= 2 sqrt(se(a)^2 + se(b)^2)`` with
+    ``se = (hi - lo) / 4`` of each served order-statistic interval, not when two 95 % intervals overlap (a ~0.6 % test).
+    Below N = 36 that interval has no upper end: the pair is a tie and ``near_tie_reason`` says so."""
     judged = [c for c in candidates if c.get("status") == "judged"]
     by_yield = threshold is not None
 
@@ -269,13 +322,49 @@ def rank(candidates, threshold):
         gap, two_se = _gap_and_two_se(top["yield"], near["yield"], top["n_trials"], near["n_trials"])
         out["margin"] = {"vs": near["group"], "yield_diff": gap, "two_se": two_se}
     else:
-        lo, hi = top["p90_interval"]
-        tied = [c for c in rest if c["p90_interval"][0] <= hi and lo <= c["p90_interval"][1]]
-        out["margin"] = {"vs": rest[0]["group"], "p90_intervals": {top["group"]: list(top["p90_interval"]),
-                                                                  rest[0]["group"]: list(rest[0]["p90_interval"])}}
+        tied, reasons = [], []
+        for c in rest:
+            tie, why = p90_tie(top, c)
+            if why and why not in reasons:
+                reasons.append(why)
+            if tie:
+                tied.append(c)
+        if reasons:
+            out["near_tie_reason"] = reasons[0]
+        out["margin"] = {"vs": rest[0]["group"], "p90_intervals": {top["group"]: dict(top["p90_interval"]),
+                                                                  rest[0]["group"]: dict(rest[0]["p90_interval"])}}
     out["tied_with"] = [c["group"] for c in tied]
     out["near_tie"] = bool(tied)
     return out
+
+
+NEAR_TIE_UNBOUNDED = "p90 unbounded below N=36"
+NEAR_TIE_FAILED = "p90 upper end unbounded: failed trials above the rank"
+
+
+def _p90_se(c):
+    """``(hi - lo) / 4`` of the candidate's served P90 interval, or None when it has no finite end (a failed trial sits at
+    a rank the interval uses, so an end is +inf)."""
+    ci = c.get("p90_ci")
+    if not isinstance(ci, (list, tuple)) or len(ci) != 2 or not _finite(ci[0]) or not _finite(ci[1]):
+        return None
+    return (ci[1] - ci[0]) / 4.0
+
+
+def p90_tie(a, b):
+    """``(tied, reason)`` for two candidates scored on P90. Below N = 36 the P90 interval has no finite
+    upper end: the pair is a tie with ``NEAR_TIE_UNBOUNDED``. At N >= 36 an end made infinite by failed trials gives no
+    SE: a tie with ``NEAR_TIE_FAILED``. Otherwise ``|P90(a) - P90(b)| <= 2 sqrt(se(a)^2 + se(b)^2)``,
+    ``se = (hi - lo) / 4`` of the served order-statistic interval, reason None. Overlap of two 95 % intervals is a
+    ~0.6 % test."""
+    if min(a.get("n_trials") or 0, b.get("n_trials") or 0) < FINITE_P90_FROM_N:
+        return True, NEAR_TIE_UNBOUNDED
+    se_a, se_b = _p90_se(a), _p90_se(b)
+    if se_a is None or se_b is None:
+        return True, NEAR_TIE_FAILED
+    if a["p90"] == b["p90"]:
+        return True, None
+    return abs(a["p90"] - b["p90"]) <= Z * math.sqrt(se_a * se_a + se_b * se_b), None
 
 
 def judge_call(cfg, chosen):
@@ -315,14 +404,14 @@ def _call(handler, session, params, **kw):
 
 def _blank(group, score, score_rank):
     return {"group": group, "score": score, "score_rank": score_rank, "rank": None, "status": "not_run",
-            "reason": None, "yield": None, "n_pass": None, "p90": None, "p90_interval": None, "mean": None,
+            "reason": None, "yield": None, "n_pass": None, "p90": None, "p90_interval": None, "p90_ci": None, "mean": None,
             "rel_spread": None, "n_trials": None, "n_at_bound": None, "effective_decenter_mm": None,
             "nominal_report": None, "merit_neutralised_rows": None, "merit_layout_rel": None, "cap_s": None,
             "cap_source": None, "wall_s": None, "s_per_trial": None, "budget_rule_id": None, "restored": None,
             "detail": None}
 
 
-_STAT_KEYS = ("yield", "n_pass", "p90", "p90_interval", "mean", "rel_spread", "n_trials", "n_at_bound")
+_STAT_KEYS = ("yield", "n_pass", "p90", "p90_interval", "p90_ci", "mean", "rel_spread", "n_trials", "n_at_bound")
 
 
 class _Call:
@@ -534,10 +623,13 @@ def _run(session, params, handler):
         call.warnings.append(f"pick_among_judged_only: {top['group']} (score rank {top['score_rank']}) was "
                              f"{top['reason'] or top['status']}")
     if ranking["near_tie"]:
+        basis = ranking.get("near_tie_reason") or "the P90 difference is within 2 SE of zero"
         call.warnings.append(f"near_tie: the pick is within Monte-Carlo noise of {', '.join(ranking['tied_with'])} "
-                             f"at n={trials}; judge both with judge_call or accept the pick")
+                             f"at n={trials}; the groups are not shown equal ({basis}): take the pick or judge both "
+                             f"with judge_call")
     out = call.body()
     out.update(ok=True, tool=TOOL, merit_after=merit_after, lens_unchanged=True, chosen=ranking["chosen"],
                basis=ranking["basis"], near_tie=ranking["near_tie"], tied_with=ranking["tied_with"],
-               margin=ranking["margin"], judge_call=judge_call(cfg, ranking["chosen"]), state_mutated=False)
+               margin=ranking["margin"], **({"near_tie_reason": ranking["near_tie_reason"]}
+                                            if "near_tie_reason" in ranking else {}), judge_call=judge_call(cfg, ranking["chosen"]), state_mutated=False)
     return _clean(out)

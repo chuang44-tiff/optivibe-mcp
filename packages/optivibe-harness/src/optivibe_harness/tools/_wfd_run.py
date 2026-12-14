@@ -26,6 +26,7 @@ import time
 from .._io import is_finite_number, safe_exc
 from . import _analysis_common as _ac
 from . import _tolerance_common as _tc
+from ._optimize_common import _base_token
 
 TOOL = "tolerance"
 MODE = "gauge"
@@ -34,14 +35,14 @@ MIN_TRIALS = 100
 MAX_TRIALS = 200000
 DEFAULT_CAP_S = 600.0             # acquisition budget (the spec's gate is 240 s per call; this is the hang guard)
 DEFAULT_COMPENSATOR = "dls"       # the judge's, not the tool's default
-ALLOWED = ("mode", "budget", "threshold", "compensator", "cb_group", "airgap", "trials", "full", "cap_s", "baseline")
+ALLOWED = ("mode", "budget", "threshold", "compensator", "cb_group", "airgap", "trials", "full", "cap_s", "baseline", "detail")
+DETAIL_SUMMARY = "summary"
+DETAIL_NOTE = ("detail='summary': the per-row tables are left out of this reply; a call without detail returns them. The gauge "
+               "store keeps what pairing needs under run_summary.gauge.id, so baseline= reads a summary and a full reply alike.")
 AIRGAP_KEYS = ("surface", "travel_mm", "nominal_lde", "minimum", "maximum", "n_at_min", "n_at_max", "n_trials_at_bound",
                "n_at_bound_by_print_step", "trial_bounds_reason", "nominal_shift", "nominal_shift_reason", "nominal_criterion")
 CRITERION_NAME = "worst_field_rms_wavefront"
-BIAS_NOTE = ("own_drop was graded on the 10x start only (held out 2.05 % relative); the Zernike norm runs above the "
-             "polychromatic RWCE on tilted states, so the gauge yield reads low")
-COMPOSITION = {"variant_id": "own_drop", "route": "batch_opd", "terms": 37, "p1b_heldout_rel": 0.0205,
-               "bias_note": BIAS_NOTE}
+COMPOSITION = {"variant_id": "own_drop", "route": "batch_opd", "terms": 37, "p1b_heldout_rel": 0.0205}   # bias_note: _wfd_gauge.BIAS_NOTE, added at the use
 SENSITIVITY_ONLY = ("sensitivity", "worst_offenders", "rss_estimated_change", "rss_estimated_criterion",
                     "back_focus_change", "hotspots", "hotspots_withheld")
 CARRIED = ("lens_units", "strehl_nominal", "tde_cleared", "authored_operands", "ran_operands", "refused_operands",
@@ -49,8 +50,10 @@ CARRIED = ("lens_units", "strehl_nominal", "tde_cleared", "authored_operands", "
            "grin_perturbation", "reconciled_operand_keys", "reconciliation_mode")
 RUN_SUMMARY_KEYS = ("criterion", "criterion_units", "compensator", "compensators", "cycle_cap", "sampling", "field_mode",
                     "budget_rule_id", "budget_digest", "n_budget_rows", "topology_digest", "nominal", "rss_change",
-                    "rss_identity", "wall_s", "cores")
+                    "rss_identity", "change_method", "wall_s", "cores")
 _CLOCK = time.monotonic
+# the aperture types that block part of the pupil (the tokens of ``aperture_surface``); any one on any surface refuses (O26 / D53)
+OBSCURATION_TYPES = ("CircularObscuration", "RectangularObscuration", "EllipticalObscuration", "UserObscuration", "Spider")
 
 
 MUTATED_REMEDY = "reload the design with load_design: the inner sensitivity run left the lens changed"
@@ -58,6 +61,46 @@ MUTATED_REMEDY = "reload the design with load_design: the inner sensitivity run 
 
 def _refuse(message, family, reason=None):
     return _tc.ToleranceError(message, family=family, reason=reason)
+
+
+def _enum_text(read):
+    """One .NET enum read through the base slot (the house ``_base_token``), stripped; ``read`` is a thunk so a read that
+    raises stays inside the caller's guard."""
+    return _base_token(read()).strip()
+
+
+def _pupil_scope_refusal(system):
+    """O26 and D53 (ii): the gauge's model reads a Radial field normalisation, a Uniform apodisation and an unobscured
+    pupil. Pure typed reads, run before any inner sensitivity run; a read that raises refuses (a setting is never assumed).
+    Raises ``gauge_scope`` with reason ``field_normalization``, ``apodized_pupil`` or ``obscured_pupil``."""
+    try:
+        norm = _enum_text(lambda: system.SystemData.Fields.Normalization)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable setting is refused, never assumed
+        raise _refuse("the field normalisation could not be read (%s); the gauge needs it to be Radial; nothing was opened"
+                      % safe_exc(exc), "gauge_scope", "field_normalization")
+    if norm != "Radial":
+        raise _refuse("the field normalisation is %r; the gauge's field model is Radial only; nothing was opened" % norm,
+                      "gauge_scope", "field_normalization")
+    try:
+        apod = _enum_text(lambda: system.SystemData.Aperture.ApodizationType)
+    except Exception as exc:  # noqa: BLE001
+        raise _refuse("the pupil apodisation could not be read (%s); the gauge needs it to be Uniform; nothing was opened"
+                      % safe_exc(exc), "gauge_scope", "apodized_pupil")
+    if apod != "Uniform":
+        raise _refuse("the pupil apodisation is %r; the gauge weights the pupil uniformly; nothing was opened" % apod,
+                      "gauge_scope", "apodized_pupil")
+    try:
+        lde = system.LDE
+        for i in range(int(lde.NumberOfSurfaces)):
+            kind = _enum_text(lambda: lde.GetSurfaceAt(i).ApertureData.CurrentType)
+            if kind in OBSCURATION_TYPES:
+                raise _refuse("surface %d carries a %s aperture; the gauge reads an unobscured pupil; nothing was opened"
+                              % (i, kind), "gauge_scope", "obscured_pupil")
+    except _tc.ToleranceError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise _refuse("the surface apertures could not be read (%s); the gauge needs an unobscured pupil; nothing was opened"
+                      % safe_exc(exc), "gauge_scope", "obscured_pupil")
 
 
 def _tr():
@@ -108,7 +151,8 @@ def validate(params):
         raise _refuse("mode='gauge' needs budget={vendor, grade, element_decenter, element_tilt}; nothing was opened",
                       "gauge_param", "budget_required")
     if not dict.__contains__(params, "threshold"):
-        raise _refuse("mode='gauge' needs a numeric threshold (waves); nothing was opened", "gauge_param", "threshold_required")
+        raise _refuse("mode='gauge' needs a numeric threshold (waves at each ray's own wavelength (measured on axis); each trial's worst field is compared with it); nothing was opened",
+                      "gauge_param", "threshold_required")
     thr = dict.__getitem__(params, "threshold")
     if isinstance(thr, list):
         raise _refuse("threshold takes ONE number in mode='gauge', got a list; nothing was opened", "gauge_param", "threshold_invalid")
@@ -148,9 +192,36 @@ def validate(params):
         if not isinstance(baseline, str):
             raise _refuse("baseline must be a gauge id string, got %s; nothing was opened" % type(baseline).__name__,
                           "gauge_param", "baseline_invalid")
+    full = tr._bool_param(params, "full", False)
+    detail = None
+    if dict.__contains__(params, "detail"):
+        detail = dict.__getitem__(params, "detail")
+        if detail != DETAIL_SUMMARY or not isinstance(detail, str):
+            raise _refuse("detail must be the string %r (omit it for the full reply), got %s; nothing was opened"
+                          % (DETAIL_SUMMARY, repr(detail)[:40]), "gauge_param", "detail_invalid")
+        if full:
+            raise _refuse("detail='summary' drops the per-row tables and full=true asks for the per-trial arrays; pass one of "
+                          "them; nothing was opened", "gauge_param", "detail_conflicts_full")
     return {"budget": budget, "threshold": float(thr), "compensator": comp, "cb_group_raw": raw,
             "airgap_raw": dict.get(params, "airgap"), "trials": _trials(params),
-            "full": tr._bool_param(params, "full", False), "cap_s": cap_s, "cap_source": cap_source, "baseline": baseline}
+            "full": full, "cap_s": cap_s, "cap_source": cap_source, "baseline": baseline, "detail": detail}
+
+
+def summarize_envelope(out):
+    """``detail='summary'``: the finished success envelope without the per-row tables. Pure: ``out`` (and the gauge store's
+    dicts it shares with) is never changed; a new envelope is returned with ``detail``, ``dropped`` and ``detail_note`` last."""
+    dropped = {}
+    summary = {k: v for k, v in out.items() if k not in ("authored_operands", "ran_operands", "reconciled_operand_keys")}
+    for key in ("authored_operands", "ran_operands", "reconciled_operand_keys"):
+        if key in out:
+            dropped[key] = len(out[key])
+    rs = out.get("run_summary")
+    gb = rs.get("gauge") if isinstance(rs, dict) else None
+    if isinstance(gb, dict) and "pairing_key" in gb:
+        dropped["run_summary.gauge.pairing_key"] = len(gb["pairing_key"])
+        summary["run_summary"] = dict(rs, gauge={k: v for k, v in gb.items() if k != "pairing_key"})
+    summary.update({"detail": DETAIL_SUMMARY, "dropped": dropped, "detail_note": DETAIL_NOTE})
+    return summary
 
 
 def stable_doc(pack):
@@ -217,7 +288,7 @@ def cb_group_summary(spec, res, pack, restored, full):
         axes.append({"par": par, "axis": axis, "units": units, "range": r, "minimum": None, "maximum": None,
                      "saturated": bool(a["n_at_min"] > 0 and a["n_at_max"] > 0),
                      "n_at_min": a["n_at_min"], "n_at_max": a["n_at_max"]})
-    ab = list(res.get("push_flags", res["at_bound"]))     # the push's own flags: native counts the CPAR lines whatever the gap does
+    ab = list(res["push_flags"])     # the push's own flags: native counts the CPAR lines whatever the gap or the straddle does
     out = {"group": spec["group"], "decenter_mm": spec["decenter_mm"], "tilt_deg": spec["tilt_deg"],
            "effective_decenter_mm": eff.get(2), "effective_tilt_deg": eff.get(4), "axes": axes,
            "saturated": any(a["saturated"] for a in axes), "n_trials_at_bound": int(sum(1 for f in ab if f)),
@@ -233,8 +304,7 @@ def run_summary(sens_rs, cfg, res, wall_s, spec, pack, restored):
     rule = sens_rs.get("budget_rule_id")
     if spec is not None and rule is not None:
         g = _g()
-        rule = tr._cb_group_rule_id(rule, spec, {par: float(pack["limits"][g.COMP_LIMIT[g.PAR_LABEL[par]]])
-                                                 for par in (2, 4) if par in spec["pars"]})
+        rule = tr._cb_group_rule_id(rule, spec)
     gap = res.get("airgap")
     if gap is not None and rule is not None:
         rule = tr._airgap_rule_id(rule, gap["surface"], gap["travel_mm"])
@@ -242,7 +312,7 @@ def run_summary(sens_rs, cfg, res, wall_s, spec, pack, restored):
            "cycle_cap": None, "sampling": sens_rs.get("sampling"), "field_mode": sens_rs.get("field_mode"),
            "budget_rule_id": rule, "budget_digest": sens_rs.get("budget_digest"), "n_budget_rows": sens_rs.get("n_budget_rows"),
            "topology_digest": sens_rs.get("topology_digest"), "nominal": res["nominal_criterion"], "rss_change": None,
-           "rss_identity": None, "wall_s": round(wall_s, 3), "cores": None}
+           "rss_identity": None, "change_method": None, "wall_s": round(wall_s, 3), "cores": None}
     out["cap_s"], out["cap_source"] = cfg["cap_s"], cfg["cap_source"]
     if spec is not None:
         out["cb_group"] = cb_group_summary(spec, res, pack, restored, cfg["full"])
@@ -254,7 +324,7 @@ def run_summary(sens_rs, cfg, res, wall_s, spec, pack, restored):
 def gauge_block(res, pack, acq, sens_wall_s, timings):
     """``run_summary.gauge``: A's identity / SE block, completed with the acquisition's disclosures."""
     block = dict(res["gauge"])
-    block.update({"role": "screen", "read": "batch_opd", "terms": 37, "composition": dict(COMPOSITION),
+    block.update({"role": "screen", "read": "batch_opd", "terms": 37, "composition": dict(COMPOSITION, bias_note=_g().BIAS_NOTE),
                   "delta0": acq.get("delta0"), "folded_share": acq.get("folded_share", block.get("folded_share")),
                   "demoted": list(acq.get("demoted") or []), "canary": (pack.get("canaries") or {}).get("row_gate"),
                   "push_column_check": acq.get("push_column_check") or {}, "twav_um": acq.get("twav_um"),
@@ -264,11 +334,20 @@ def gauge_block(res, pack, acq, sens_wall_s, timings):
 
 
 def compensation_note(objective, airgap=False):
-    note = ("The reported criterion (worst-field RMS wavefront, waves) is a LINEAR MODEL of the judge's run: per-field "
-            "Zernike vectors read once at +-each tolerance row, the back-focus gap and the group push (decenter and/or tilt) solved per draw by %s "
-            "minimisation, a push at its limit failing. It screens candidates in the loop; native Monte Carlo is the "
-            "judge, and the gauge reads low where the Zernike norm runs above the polychromatic RWCE (see "
-            "run_summary.gauge.composition)." % ("worst-field" if objective == "worst_field" else "composite"))
+    note = ("The reported criterion (worst-field RMS wavefront, in waves at each ray's own wavelength (measured on axis)) is a LINEAR MODEL of the judge's run: per-field "
+            "Zernike vectors read once at +-each tolerance row, scored at the user fields and at their mirror and two rotated images (-y and +-x for a +y field) (modelled by "
+            "symmetry), with ONE compensator set per draw "
+            "(the back-focus gap and the group push, decenter and/or tilt, +-range per axis: a square box) solved by "
+            "box-constrained %s minimisation, a push at its limit failing, and a draw the solver cannot decide against the threshold "
+            "failing too. The per-trial worst field "
+            "is a house rule, stricter than native criterion='wavefront', which averages the fields. It screens candidates in the "
+            "loop; native Monte Carlo is the judge. The pupil is taken as unobscured and unapodised: obscuration apertures and "
+            "vignetted check rays refuse, and vignetting that misses every sampled ray is not detected. The bias is signed per "
+            "cause (see run_summary.gauge.composition). The Zernike norm runs above the polychromatic RWCE on "
+            "tilted states, so that term makes the yield read low. The fold is charged "
+            "uniformly across fields; on the measured 10x the edge field's fold is about 11 %% above the 13-point field average, so the worst-field yield reads high by about 1-2 points. "
+            "The net direction is not measured."
+            % ("worst-field" if objective == "worst_field" else "composite"))
     if airgap:
         note += (" The air gap is one more solved column: how much it adds beyond refocus is run_summary.airgap.focus_sin (near 0 "
                  "means little, resting on the model's least accurate direction); a trial at the gap's limit fails, and the "
@@ -303,12 +382,12 @@ def build_envelope(sens_env, cfg, res, pack, acq, spec, wall_s, timings, paired_
     out["monte_carlo"] = res["monte_carlo"]
     if res.get("gap_flags") is not None:
         out["yield"] = tr._mc_yield_block(list(res["values"]), cfg["compensator"], list(res["push_flags"]), cfg["threshold"],
-                                          CRITERION_NAME, airgap=True, airgap_at_bound=list(res["gap_flags"]))
+                                          CRITERION_NAME, airgap=True,
+                                          airgap_at_bound=[x or s or c for x, s, c in zip(res["gap_flags"], res["straddle_flags"],
+                                                                                    res["certified_flags"])])
     else:
-        out["yield"] = tr._mc_yield_block(list(res["values"]), cfg["compensator"], list(res["at_bound"]), cfg["threshold"], CRITERION_NAME)
-    n_far = (res.get("yield_stats") or {}).get("n_failed_far_past_bound") or 0
-    if n_far > 0 and isinstance(out["yield"], dict):      # only when it fires: every other envelope stays byte-identical
-        out["yield"]["n_failed_far_past_bound"] = int(n_far)
+        out["yield"] = tr._mc_yield_block(list(res["values"]), cfg["compensator"], list(res["at_bound"]), cfg["threshold"], CRITERION_NAME,
+                                          honour_at_bound=True)
     if cfg["full"]:
         out["per_trial"] = list(res["per_trial"])
     out["per_field"] = res["per_field"]
@@ -357,6 +436,7 @@ def _run(session, params):
         tr._multi_config_refusal(system, "gauge")
     except _tc.ToleranceError as exc:
         raise _refuse(str(exc), "gauge_scope", getattr(exc, "reason", None))
+    _pupil_scope_refusal(system)                     # O26 / D53: before the DLS preflight and before any inner sensitivity run
     tr._dls_preflight(system)
     spec = push = None
     if cfg["compensator"] == "dls_cb_group":
@@ -412,4 +492,5 @@ def _run(session, params):
     timings = {"acquire_s": round(acquire_s, 3), "evaluate_s": round(evaluate_s, 3),
                "per_state_ms": (pack.get("timings") or {}).get("per_state_ms"),
                "n_states": (pack.get("timings") or {}).get("n_states")}
-    return build_envelope(sens, cfg, res, pack, acq, spec, _CLOCK() - t0, timings, paired_block, sens_wall)
+    out = build_envelope(sens, cfg, res, pack, acq, spec, _CLOCK() - t0, timings, paired_block, sens_wall)
+    return summarize_envelope(out) if cfg["detail"] == DETAIL_SUMMARY else out
