@@ -17,14 +17,16 @@ Pack (``wfd_pack v1``, amended; only what the core reads is validated, extra met
   An air-gap call adds ``columns.airgap {r, z_lo, z_hi, nonlinearity}`` (the gap carrier at nominal -/+ r), ``limits.airgap = r``,
   ``airgap {surface, travel_mm, nominal_lde, carrier}`` and per row ``gap_move`` (+1 when the row's own thickness cell is the gap
   carrier, -1 when its adjust cell is; absent = 0). The gap's bound is judged on the ABSOLUTE offset ``e = d + X @ gap_move``
-  (the native rule); ``result["push_flags"]`` / ``result["gap_flags"]`` are the two flag sets whose OR is ``result["at_bound"]``.
+  (the native rule); ``result["push_flags"]`` / ``result["gap_flags"]`` are two of the three flag sets whose OR is ``result["at_bound"]`` (the third, ``result["straddle_flags"]``, is a failed straddle).
   Row arrays are ``[F][W][T]`` lists (``null`` on an absent side). Fold rows carry ``native`` readings (criterion in
   waves at lo / hi); their quadratic is built here (``fold_rms2``).
 
 ``evaluate(...)`` returns a dict with, beside the served keys, ``_arrays`` (numpy: ``worst`` (n,), ``field_rms``
-(n,F), ``at_bound`` (n,)) which the caller MUST pop before serving; ``store_put(result)`` keeps those arrays under
+(n,F) of the user fields, ``image_rms`` (n,Ni) of their -y and +-x images (0.2.8 commit 2: ``stacked_quad``, ONE compensator set over the
+user fields and the images; Ni is 3 per off-axis user field, in ``image_fields`` order), ``at_bound`` (n,)) which the caller MUST pop before serving; ``store_put(result)`` keeps those arrays under
 ``result["gauge"]["id"]`` (``"gauge-"`` prefix, ``STORE_MAX = 16`` slots) and ``paired(res_a, res_b)`` reads two
-results that still carry ``_arrays`` (use ``store_get``). ``result["values"]`` / ``result["at_bound"]`` are the
+results that still carry ``_arrays`` (use ``store_get``); they pair only on one ``gauge.field_table`` (the user fields' ``[hx, hy]``), else
+``reason: "fields"``. ``result["values"]`` / ``result["at_bound"]`` are the
 per-trial worst-field values and push- or tilt-bound flags (``FAIL_LABELS``; a focus bound does not fail) as lists, for ``tolerance_run._mc_yield_block`` (not imported
 here). ``result["yield_stats"]`` is the ``_tolerance_pick.stats`` dict, ``result["per_field"]`` the served block.
 The ``nominal`` is the worst-field RMS at d = 0.
@@ -48,6 +50,7 @@ from . import _tolerance_pick as _pick
 SCHEMA = "wfd_pack v1"
 SEED = 20261107
 MODEL_ORDER = 1                          # 2 only when a rung record admits it, in the same commit
+MODEL_REV = 3                            # 1 = clip, +y fields (every number recorded up to 0.2.7); 2 = box solve; 3 = box + images
 REFOCUS_OBJECTIVE = "worst_field"        # or "composite"; reported as gauge.refocus_objective
 OBJECTIVES = ("worst_field", "composite")
 STORE_MAX = 16
@@ -59,6 +62,8 @@ STRAGGLER_ITER = 5000                    # extra iterations for the draws still 
 NEG_EPS = 1e-12                          # total RMS^2 below -NEG_EPS waves^2 is an invalid model
 FOLD_WARN, FOLD_REFUSE = 0.05, 0.10
 DELTA0_WARN, DELTA0_REFUSE = 0.003, 0.05
+# DELTA0_FLOOR_RMS2 admits a gap at ANY relative error (D45): a fit over DELTA0_REFUSE is still admitted when its
+# absolute gap is at or under the floor; acquire then warns ``composite_floor_admitted``. The rule itself is unchanged.
 DELTA0_FLOOR_RMS2 = 2e-4                 # waves^2; a composite gap this small is admitted at any rel
 DELTA0_THRESHOLD_FRAC = 0.1              # evaluate refuses an admitted |delta0_rms2| above this share of threshold^2 (item 1)
 # the way-forward both gauge_composite_off refusals end with (one string so the two cannot drift)
@@ -67,9 +72,11 @@ MAX_TRIALS = 200000
 N_SIGMA = 2.0
 COMPOSITION = "own_drop"
 P1B_HELDOUT_REL = 0.0205
-BIAS_NOTE = ("own_drop was graded on the 10x start only (held-out error 2.05 % relative); the norm runs above the "
-             "polychromatic RWCE on tilted states, so the gauge yield reads low")
-Z95 = 1.959963984540054
+# the ONE bias note (D47), signed per cause; _wfd_run serves this very string
+BIAS_NOTE = ("own_drop was graded on the 10x start only (held-out error 2.05 % relative). Per cause: the Zernike norm runs "
+             "above the polychromatic RWCE on tilted states, so that term makes the yield read low; the fold is charged "
+             "uniformly across fields, which makes the worst-field yield read high by about 1-2 points on the measured 10x. "
+             "The net direction is not measured.")
 PUSH_LABELS = ("push_x", "push_y")
 TILT_LABELS = ("tilt_x", "tilt_y")
 AIRGAP_LABEL = "airgap"
@@ -78,8 +85,7 @@ COMP_LIMIT = {"focus": "focus", "push_x": "push", "push_y": "push", "tilt_x": "t
               AIRGAP_LABEL: "airgap"}                    # label -> limits key
 PUSH_FAIL_LABELS = PUSH_LABELS + TILT_LABELS             # the labels of the push flag set
 FAIL_LABELS = PUSH_FAIL_LABELS + (AIRGAP_LABEL,)         # a draw at a push, tilt or gap bound fails; a focus bound does not
-FAR_PAST = 2.0                                           # a fail-labelled compensator whose unclipped offset is this many of its own bounds out fails its draw
-                                                         # even when the draw's solve has not converged (owner D1: "Fail them")
+
 AIRGAP_NEAR_FOCUS = 0.05                                 # sin of the gap-focus angle below which the gap adds < 5 % beyond refocus
 AIRGAP_NONLINEAR = 0.05                                  # the gap column's nonlinearity above which the model warns
 PAR_LABEL = {1: "push_x", 2: "push_y", 3: "tilt_x", 4: "tilt_y"}   # coordinate-break Par# -> column label
@@ -88,8 +94,11 @@ FAMILY_FOLD, FAMILY_SYM, FAMILY_COMPOSITE = "gauge_fold_too_large", "gauge_not_s
 FAMILY_SOLVE, FAMILY_MODEL = "gauge_solve", "gauge_model_invalid"
 
 
-def refuse(family, message):
-    return {"ok": False, "error_family": family, "message": message}
+def refuse(family, message, reason=None):
+    out = {"ok": False, "error_family": family, "message": message}
+    if reason is not None:
+        out["reason"] = reason
+    return out
 
 
 def _safe(fn):
@@ -291,7 +300,8 @@ def _load_pack(doc, expect_lens_sha):
     K = len(rows)
     zlo, zhi = np.full((K,) + shape, np.nan), np.full((K,) + shape, np.nan)
     fix_a, fix_b, fix_c = np.zeros(K), np.zeros(K), np.zeros(K)
-    keys, seen = [], set()
+    keys, seen, modes, pair_demoted = [], set(), [], []
+    by_key = {r["key"]: r for r in rows if isinstance(r, dict) and isinstance(r.get("key"), str)}
     for i, r in enumerate(rows):
         if not isinstance(r, dict) or not isinstance(r.get("key"), str):
             return refuse(FAMILY_INPUT, "rows[%d] has no string key" % i)
@@ -307,7 +317,12 @@ def _load_pack(doc, expect_lens_sha):
         if r.get("width") != width or r.get("mode") not in ("edit", "fold"):
             return refuse(FAMILY_INPUT, "row %s: width %r / mode %r disagree with (lo, hi) = (%r, %r)"
                           % (key, r.get("width"), r.get("mode"), lo, hi))
-        if r["mode"] == "edit":
+        mode = r["mode"]
+        if mode == "edit" and key.split("|")[0] in _IMAGE_ROW_CODES and (by_key.get(_row_partner(key)) or {}).get("mode") == "fold":
+            mode = "fold"                  # a pair is rotated as a pair: one row folded charges both as fold (a scalar), never half a pair
+            pair_demoted.append(key)
+        modes.append(mode)
+        if mode == "edit":
             need = {"two_sided": ("z_lo", "z_hi"), "one_sided": ("z_hi",) if lo == 0 else ("z_lo",),
                     "fixed": ("z_lo",), "zero": ()}[width]
             for side in ("z_lo", "z_hi"):
@@ -323,7 +338,8 @@ def _load_pack(doc, expect_lens_sha):
             need = {"two_sided": ("w_lo", "w_hi"), "one_sided": ("w_hi",) if lo == 0 else ("w_lo",),
                     "fixed": ("w_lo",), "zero": ()}[width]
             if not all(_fin(nat.get(k)) for k in need):
-                return refuse(FAMILY_INPUT, "fold row %s lacks finite native readings %s" % (key, list(need)))
+                return refuse(FAMILY_INPUT, "fold row %s lacks finite native readings %s%s" % (key, list(need), (
+                    " (its partner %s is a fold row, so the pair is charged as fold together)" % _row_partner(key)) if key in pair_demoted else ""))
             d_lo = (nat["w_lo"] ** 2 - nominal ** 2) if "w_lo" in need else 0.0
             d_hi = (nat["w_hi"] ** 2 - nominal ** 2) if "w_hi" in need else 0.0
             if width == "fixed":
@@ -340,7 +356,8 @@ def _load_pack(doc, expect_lens_sha):
     p.lo = np.array([float(r["lo"]) for r in rows])
     p.hi = np.array([float(r["hi"]) for r in rows])
     p.width = [r["width"] for r in rows]
-    p.mode = [r["mode"] for r in rows]
+    p.mode = modes                                                       # the effective modes: a pair with one fold row is fold in both
+    p.pair_demoted = pair_demoted
     p.fold_a, p.fold_b, p.fold_c = fix_a, fix_b, fix_c
     p.nominal = float(nominal)
     p.bfl0 = float(doc["bfl0"]) if _fin(doc.get("bfl0")) else 0.0
@@ -515,7 +532,7 @@ def composite(pack, X, Z_fn):
     """(n,) composite RMS^2, rule ``rot4/rms/points``: axis once, off-axis fields four times (identity, mirror,
     +/- rotation by the signed permutations of ``pack.symmetry``); the fold once; delta0 (if any) once."""
     mir, rot, inv = _symmetry_images(pack, X)
-    on_axis = np.array([abs(f["hx"]) < 1e-12 and abs(f["hy"]) < 1e-12 for f in pack.fields])
+    on_axis = np.array([_on_axis(f) for f in pack.fields])
     acc = poly_rms2(pack, Z_fn(X)).sum(axis=1)
     cnt = float(pack.F)
     for img in (mir, rot, inv):
@@ -539,7 +556,7 @@ def delta0(pack, composite_rms2_nominal):
     if rel <= DELTA0_WARN:
         return None, "ok"
     gap = abs(nat * nat - composite_rms2_nominal)
-    if rel <= DELTA0_REFUSE or gap <= DELTA0_FLOOR_RMS2:
+    if rel <= DELTA0_REFUSE or gap <= DELTA0_FLOOR_RMS2:     # the floor arm admits a gap at any rel (D45)
         return nat * nat - composite_rms2_nominal, "offset"
     return None, refuse(FAMILY_COMPOSITE, "the gauge composite differs from the native nominal by %.1f %% (> %.0f %%) and "
                         "by %.2e waves^2 (> the %.0e waves^2 floor); %s"
@@ -572,6 +589,159 @@ def field_quad(pack, U, C):
             np.einsum("fip,ij,fjq->fpq", Cf, pack.G, Cf))
 
 
+# --------------------------------------------------------------------------- image fields
+IMAGES = ("mir", "rot", "inv")
+# image column -> (source column, sign): the image's column d_label is sign * d_source of the one compensator vector. Assignment A
+# (rot = (+h, 0), inv = (-h, 0)); the push rows were measured directly, the tilt rows through push_states (48/48; the table
+# with the tilt rot and inv rows swapped fails 12). focus and the air gap are invariant.
+COLUMN_IMAGE = {
+    "focus": {"mir": ("focus", 1), "rot": ("focus", 1), "inv": ("focus", 1)},
+    AIRGAP_LABEL: {"mir": (AIRGAP_LABEL, 1), "rot": (AIRGAP_LABEL, 1), "inv": (AIRGAP_LABEL, 1)},
+    "push_x": {"mir": ("push_x", 1), "rot": ("push_y", -1), "inv": ("push_y", 1)},
+    "push_y": {"mir": ("push_y", -1), "rot": ("push_x", 1), "inv": ("push_x", -1)},
+    "tilt_x": {"mir": ("tilt_x", -1), "rot": ("tilt_y", -1), "inv": ("tilt_y", 1)},
+    "tilt_y": {"mir": ("tilt_y", 1), "rot": ("tilt_x", 1), "inv": ("tilt_x", -1)},
+}
+
+
+def column_maps(labels):
+    """``{image: (p, p) signed permutation P}`` over ``labels`` (pack column order), the image's compensator vector being ``P d``.
+    A push or tilt column without its partner has no image: ValueError."""
+    labels = list(labels)
+    out = {}
+    for img in IMAGES:
+        P = np.zeros((len(labels), len(labels)))
+        for i, lab in enumerate(labels):
+            src, sign = COLUMN_IMAGE[lab][img]
+            if src not in labels:
+                raise ValueError("column %s has no image without column %s" % (lab, src))
+            P[i, labels.index(src)] = float(sign)
+        out[img] = P
+    return out
+
+
+def _nz(v):
+    """A field coordinate as ``gauge.field_table`` serves it: rounded to 9 decimals, with no negative zero."""
+    v = round(float(v), 9)
+    return 0.0 if v == 0 else v
+
+
+def _on_axis(field):
+    """On the axis when both coordinates round to 0 at the 9 decimals the field table serves: the images, the field table and the
+    pairing identity all read the same table, so a field at hy = 4e-10 is on-axis in all three (6e-10 rounds to 1e-9: off-axis in all)."""
+    return _nz(field["hx"]) == 0.0 and _nz(field["hy"]) == 0.0
+
+
+def _off_axis(fields):
+    return [not _on_axis(f) for f in fields]
+
+
+def orbit_reach(field):
+    """``(reached, total)``: the distinct points the user field and its three images reach, and the distinct points of its symmetric
+    orbit (the eight ``(+-hx, +-hy)`` and ``(+-hy, +-hx)``, fewer on an axis or a diagonal), at the table's 9 decimals."""
+    hx, hy = float(field["hx"]), float(field["hy"])
+    reached = {(_nz(hx), _nz(hy))} | {(i["hx"], i["hy"]) for i in image_fields([field])}
+    orbit = {(_nz(sx * a), _nz(sy * b)) for a, b in ((hx, hy), (hy, hx)) for sx in (1, -1) for sy in (1, -1)}
+    return len(reached), len(orbit)
+
+
+def image_fields(fields):
+    """``[{index, image, of_field, hx, hy}]`` for each off-axis user field, in stack order (mir, then rot, then inv, each over the
+    off-axis fields): mir ``(hx, -hy)``, rot ``(hy, -hx)``, inv ``(-hy, hx)``. For a +y field: ``(0, -h)``, ``(+h, 0)``, ``(-h, 0)``."""
+    off = _off_axis(fields)
+    out = []
+    for img in IMAGES:
+        for f, (o, fl) in enumerate(zip(off, fields)):
+            if not o:
+                continue
+            hx, hy = float(fl["hx"]), float(fl["hy"])
+            x, y = {"mir": (hx, -hy), "rot": (hy, -hx), "inv": (-hy, hx)}[img]
+            out.append({"index": len(out), "image": img, "of_field": f, "hx": _nz(x), "hy": _nz(y)})
+    return out
+
+
+def stacked_quad(pack, X, Z, order, maps, same_z=False):
+    """``(a (n,Ft), b (n,Ft,p), A (Ft,p,p), src (Ft,))``: the user fields first, then the off-axis fields of mir, rot and inv. Image
+    ``k`` uses ``field_vectors(pack, img_k(X))``, then ``b -> b P_k`` and ``A -> P_k^T A P_k`` (its quadratic in the ONE shared compensator
+    vector ``d``). ``src`` is each column's user field. Each image's vectors are dropped after its quadratic. ``same_z``: every image
+    reads ``Z`` itself (the X = 0 nominal, where every image state is the nominal)."""
+    a, b, A = field_quad(pack, Z, pack.C)
+    sel = np.array(_off_axis(pack.fields), bool)
+    aa, bb, AA, src = [a], [b], [A], list(range(pack.F))
+    if sel.any():
+        for img, Xi in zip(IMAGES, _symmetry_images(pack, X)):
+            Zi = Z if same_z else field_vectors(pack, Xi, order=order)
+            ai, bi, Ai = field_quad(pack, Zi, pack.C)
+            P = maps[img]
+            bi = np.einsum("nfq,qp->nfp", bi, P)
+            Ai = np.einsum("qp,fqr,rs->fps", P, Ai, P)
+            aa.append(ai[:, sel])
+            bb.append(bi[:, sel])
+            AA.append(Ai[sel])
+            src += list(np.where(sel)[0])
+            del Zi
+    return np.concatenate(aa, 1), np.concatenate(bb, 1), np.concatenate(AA, 0), np.array(src, int)
+
+
+_IMAGE_ROW_CODES = ("TSTX", "TSTY", "TEDX", "TEDY", "TETX", "TETY")
+_IMAGE_PARTNER = {"TSTX": "TSTY", "TSTY": "TSTX", "TEDX": "TEDY", "TEDY": "TEDX", "TETX": "TETY", "TETY": "TETX"}
+
+
+def _row_partner(key):
+    """The partner row key of a tilt/decenter row key (same surfaces, the other axis)."""
+    parts = key.split("|")
+    return "|".join([_IMAGE_PARTNER[parts[0]]] + parts[1:])
+
+
+def image_scope_rows(rows):
+    """``None``, or the refusal for the tilt and decenter rows the image model cannot score (3.3). ``rows`` are dicts with
+    ``key`` (``CODE|s|s2|param``), ``lo`` and ``hi``. For TSTX, TSTY, TEDX, TEDY, TETX and TETY: (1) each row needs its partner on the
+    same surfaces, in either direction (``gauge_not_symmetric``); (2) neither row of a pair is fixed-width (``gauge_scope``,
+    ``fixed_asymmetric_row``); (3) a pair with one zero-width row has two (``gauge_not_symmetric``). Rows of every mode count."""
+    byk = {}
+    for r in rows:
+        parts = r["key"].split("|")
+        if parts[0] in _IMAGE_ROW_CODES:
+            byk[r["key"]] = (parts, row_width_class(r["lo"], r["hi"]))
+    partner = _row_partner
+    lone = sorted(k for k in byk if partner(k) not in byk)
+    if lone:
+        return refuse(FAMILY_SYM, "the rows %s have no partner (TSTX/TSTY, TEDX/TEDY, TETX/TETY) on the same surfaces; the image "
+                      "fields rotate each row into its partner, so the gauge needs both" % lone)
+    fixed = sorted(k for k, (_p, w) in byk.items() if w == "fixed")
+    if fixed:
+        return refuse(FAMILY_SCOPE, "the fixed-width tilt/decenter rows %s are not modelled at the image fields (a fixed row would be added "
+                      "to every image unchanged); run it native or make them toleranced rows" % fixed, "fixed_asymmetric_row")
+    lopsided = sorted(k for k, (_p, w) in byk.items() if (w == "zero") != (byk[partner(k)][1] == "zero"))
+    if lopsided:
+        return refuse(FAMILY_SYM, "the rows %s are zero-width against a partner that is not; a pair is rotated as a pair, so both "
+                      "rows must have width or neither" % lopsided)
+    return None
+
+
+def symmetry_gaps(pack):
+    """The tilt/decenter row keys whose map ``_symmetry_images`` would read from the pack's ``symmetry`` block and does not find:
+    the pair in ``partners`` (either order), or the row's own entry in ``mirror_sign`` or ``rot_sign``. A missing entry is read as
+    a sign of +1, so a block that omits one scores the row un-rotated and says nothing."""
+    pairs = {frozenset(p) for p in pack.partners if len(p) == 2}
+    return sorted(k for k in pack.keys if k.split("|")[0] in _IMAGE_ROW_CODES
+                  and (k not in pack.mirror_sign or k not in pack.rot_sign or frozenset((k, _row_partner(k))) not in pairs))
+
+
+def image_scope(pack):
+    """``image_scope_rows`` on a loaded pack (a saved pack cannot pass the acquisition's refusal by), then, when the pack has an
+    off-axis field (the only case the maps are read), a refusal (``gauge_not_symmetric``) for a tilt/decenter row whose map in the
+    pack's ``symmetry`` block is missing (``symmetry_gaps``)."""
+    bad = image_scope_rows([{"key": k, "lo": lo, "hi": hi} for k, lo, hi in zip(pack.keys, pack.lo, pack.hi)])
+    if bad is not None or not any(_off_axis(pack.fields)):
+        return bad
+    gaps = symmetry_gaps(pack)
+    if gaps:
+        return refuse(FAMILY_SYM, "the pack's symmetry block has no complete map (partners, mirror_sign and rot_sign) for the rows %s; "
+                      "without it their images would be scored un-rotated. Re-acquire the pack" % gaps)
+    return None
+
+
 def _dual(lam, a, b, A):
     S = np.einsum("nf,fpq->npq", lam, A)
     sb = np.einsum("nf,nfp->np", lam, b)
@@ -580,25 +750,12 @@ def _dual(lam, a, b, A):
     return d, q, (lam * q).sum(axis=1)
 
 
-@_safe
-def solve_comp(a, b, A, objective, weights=None, info=None, tol=GAP_TOL, max_iter=MAX_ITER, straggler_iter=STRAGGLER_ITER):
-    """``(d (n,p), gap (n,))``. ``worst_field``: min_d max_f q_f by the dual over the simplex, d(lam) = -pinv(sum lam A)
-    sum lam b (minimum norm; no ridge), batched exponentiated-gradient ascent with a per-draw step search, at most
-    ``max_iter`` iterations, stop at gap <= ``tol``; the value is the primal max_f q_f(d(lam)). ``composite``:
-    the weighted closed form (gap 0). A non-finite input is a ``gauge_solve`` refusal. ``info`` receives iterations."""
-    if objective not in OBJECTIVES:
-        return refuse(FAMILY_PARAM, "unknown refocus objective %r" % (objective,))
-    if not (np.isfinite(a).all() and np.isfinite(b).all() and np.isfinite(A).all()):
-        return refuse(FAMILY_SOLVE, "the quadratic form holds a non-finite value; nothing can be solved")
+def _eg(a, b, A, tol=GAP_TOL, max_iter=MAX_ITER, straggler_iter=STRAGGLER_ITER):
+    """``(d (n,p), q (n,F), g (n,), lam (n,F), iterations)``: min_d max_f q_f by the dual over the simplex, d(lam) =
+    -pinv(sum lam A) sum lam b (minimum norm; no ridge), batched exponentiated-gradient ascent with a per-draw step search,
+    at most ``max_iter`` iterations (past it only the draws still over ``tol`` are iterated, up to ``straggler_iter`` more),
+    stop at gap ``max_f q_f - g`` <= ``tol``. The FREE solve; ``box_solve`` calls it on reduced problems."""
     n, F = a.shape
-    if objective == "composite":
-        w = np.full(F, 1.0 / F) if weights is None else np.asarray(weights, float) / float(np.sum(weights))
-        S = np.einsum("f,fpq->pq", w, A)
-        sb = np.einsum("f,nfp->np", w, b)
-        d = -sb @ np.linalg.pinv(S, hermitian=True).T
-        if info is not None:
-            info["iterations"] = 0
-        return d, np.zeros(n)
     lam = np.full((n, F), 1.0 / F)
     d, q, g = _dual(lam, a, b, A)
     eta = 1.0 / np.maximum(q.max(axis=1) - q.min(axis=1), 1e-12)
@@ -628,43 +785,194 @@ def solve_comp(a, b, A, objective, weights=None, info=None, tol=GAP_TOL, max_ite
         q[act] = np.where(ok[:, None], best[2], qa)
         g[act] = np.where(ok, best[3], ga)
         eta[act] = np.where(ok, best[4], ea * 0.1)
+    return d, q, g, lam, it
+
+
+@_safe
+def solve_comp(a, b, A, objective, weights=None, info=None, tol=GAP_TOL, max_iter=MAX_ITER, straggler_iter=STRAGGLER_ITER):
+    """``(d (n,p), gap (n,))``, the FREE solve (no box). ``worst_field``: ``_eg``; the value is the primal max_f q_f(d(lam)).
+    ``composite``: the weighted closed form (gap 0). A non-finite input is a ``gauge_solve`` refusal. ``info`` receives
+    iterations. ``box_solve`` starts from it; ``_airgap_block`` reads ``nominal_shift_unbounded`` from it."""
+    if objective not in OBJECTIVES:
+        return refuse(FAMILY_PARAM, "unknown refocus objective %r" % (objective,))
+    if not (np.isfinite(a).all() and np.isfinite(b).all() and np.isfinite(A).all()):
+        return refuse(FAMILY_SOLVE, "the quadratic form holds a non-finite value; nothing can be solved")
+    n, F = a.shape
+    if objective == "composite":
+        w = np.full(F, 1.0 / F) if weights is None else np.asarray(weights, float) / float(np.sum(weights))
+        S = np.einsum("f,fpq->pq", w, A)
+        sb = np.einsum("f,nfp->np", w, b)
+        d = -sb @ np.linalg.pinv(S, hermitian=True).T
+        if info is not None:
+            info["iterations"] = 0
+        return d, np.zeros(n)
+    d, q, g, _lam, it = _eg(a, b, A, tol=tol, max_iter=max_iter, straggler_iter=straggler_iter)
     if info is not None:
         info["iterations"] = it
     return d, q.max(axis=1) - g
 
 
-def any_clipped(at_min, at_max):
-    """(n,) bool: a draw with ANY compensator (focus or push) at a bound (E7). The duality gap bounds the UNCLIPPED minimax
-    solve, so a clipped draw's value is not covered by it."""
-    return (np.asarray(at_min, bool) | np.asarray(at_max, bool)).any(axis=1)
+def comp_box(lim, n, gi=None, gm=None):
+    """``(lo (n,p), hi (n,p))`` in d coordinates. ``lim`` is (p, 2) of (lo, hi). Column ``gi`` (the gap) is
+    ``[lim_lo - gm_n, lim_hi - gm_n]`` (``[-t - gm_n, t - gm_n]``), because the gap's bound is judged on ``e = d + gm``
+    (``clip_comp_offset``'s rule)."""
+    lim = np.asarray(lim, float)
+    lo = np.tile(lim[:, 0], (n, 1))
+    hi = np.tile(lim[:, 1], (n, 1))
+    if gi is not None:
+        shift = np.asarray(gm, float).reshape(n)
+        lo[:, gi] = lim[gi, 0] - shift
+        hi[:, gi] = lim[gi, 1] - shift
+    return lo, hi
 
 
-def undetermined(primal, gap, clipped, threshold):
-    """(n,) bool: a draw still over ``GAP_TOL`` whose outcome could flip (E6). ``primal`` is max_f q_f (an upper bound on
-    the minimax value), so the true value lies in [primal - gap, primal]; the draw is undetermined when that interval
-    straddles threshold^2, or when any compensator is clipped (E7: the gap bounds the unclipped solve; ``clipped`` is
-    ``any_clipped``). A converged draw is never undetermined; an unconverged, unclipped draw whose whole interval is on one
-    side of threshold^2 keeps its value."""
-    primal, gap = np.asarray(primal, float), np.asarray(gap, float)
-    over = gap > GAP_TOL
-    t2 = float(threshold) ** 2
-    straddle = (primal - gap <= t2) & (primal > t2)
-    return over & (straddle | np.asarray(clipped, bool))
+def box_certificate(a, b, A, d, lam, lo, hi):
+    """``(cert (n,) >= 0, g (n,p))``. ``cert`` is an upper bound on ``max_f q_f(d) - min over the box of max_f q_f`` for ANY
+    feasible ``d`` and any ``lam`` on the simplex (the Lagrangian ``sum lam q`` is convex, so its linearisation at ``d``
+    bounds it from below):
+
+        L = sum_f lam_f q_f(d);  g = sum_f lam_f (2 b_f + 2 A_f d)
+        cert = max_f q_f(d) - (L + sum_i min(g_i (lo_i - d_i), g_i (hi_i - d_i)))
+
+    It is derived at no optimum, so a draw that left the loop at a blocked step is covered too."""
+    q = a + 2.0 * np.einsum("nfp,np->nf", b, d) + np.einsum("np,fpq,nq->nf", d, A, d)
+    L = (lam * q).sum(axis=1)
+    g = np.einsum("nf,nfp->np", lam, 2.0 * b) + 2.0 * np.einsum("nf,fpq,nq->np", lam, A, d)
+    box = np.minimum(g * (lo - d), g * (hi - d)).sum(axis=1)
+    return np.maximum(q.max(axis=1) - (L + box), 0.0), g
 
 
-def far_past_fail_bound(raw, limits, fail_cols, gap_col=None, gap_shift=None):
-    """(n,) bool: a draw with ANY fail-labelled compensator (``fail_cols``: push, tilt, gap; never focus) whose UNCLIPPED offset
-    is beyond its bound by at least the bound's own magnitude (``e >= FAR_PAST * hi`` or ``e <= FAR_PAST * lo``). ``raw`` is the
-    solve's own ``d`` (n, p); the gap column is judged on its absolute offset ``d + gap_shift`` (``clip_comp_offset``'s rule).
-    Owner D1: such a draw fails even when unconverged, so it is not undetermined."""
-    lim = np.asarray(limits, float)
-    e = np.array(raw, float)
-    if gap_col is not None:
-        e[:, gap_col] = e[:, gap_col] + gap_shift
-    out = np.zeros(e.shape[0], bool)
+def certified_at_limit(g, cert, lim, fail_cols):
+    """``(n,) bool``: for some fail-labelled column ``i``, ``|g_i| r_i SAT_REL > cert``, with ``r_i = max(|lo_i|, |hi_i|)`` of
+    that column's travel. Then no box optimum lies outside the ``SAT_REL`` band of the bound ``g_i`` pushes toward (outside
+    it the linear bound exceeds the primal value by more than ``cert``), so the at-limit flag is proven even though the draw
+    is over ``GAP_TOL``. A focus column is never a fail column."""
+    lim = np.asarray(lim, float)
+    out = np.zeros(g.shape[0], bool)
     for i in fail_cols:
-        out |= (e[:, i] >= FAR_PAST * lim[i, 1]) | (e[:, i] <= FAR_PAST * lim[i, 0])
+        r = max(abs(lim[i, 0]), abs(lim[i, 1]))
+        out |= np.abs(g[:, i]) * r * SAT_REL > cert
     return out
+
+
+def round_cap(p):
+    """The most rounds ``box_solve`` runs for ``p`` columns (one module-level function, so a test can force a small cap)."""
+    return 6 * p + 6
+
+
+def _qvals(a, b, A, d):
+    return a + 2.0 * np.einsum("nfp,np->nf", b, d) + np.einsum("np,fpq,nq->nf", d, A, d)
+
+
+@_safe
+def box_solve(a, b, A, lo, hi, objective=REFOCUS_OBJECTIVE, weights=None, info=None, tol=GAP_TOL,
+              max_iter=MAX_ITER, straggler_iter=STRAGGLER_ITER):
+    """``(d (n,p) feasible, cert (n,), g (n,p))`` or a refusal: min_d max_f q_f(d) with ``lo <= d <= hi`` per draw.
+
+    A primal active set with a blocking step (a feasible descent): start at ``d = clip(d_free)`` and pin each column the clip
+    moved; each round, per group of draws with one pin pattern, solve the reduced minimax on the free columns (``_eg``, the
+    pinned values folded into ``a`` and ``b``); a reduced solution outside the box is stepped toward from ``d`` to the first
+    bound hit and that one column is pinned; one inside the box is accepted and the ONE pin whose multiplier has the wrong
+    sign and whose predicted gain ``g_i^2 / (4 S_ii)`` exceeds ``0.1 tol`` is released; a draw with neither is done. At most
+    ``round_cap(p)`` rounds. ``cert`` is ``box_certificate`` at each draw's last ``lam`` (one-hot on the worst field when no
+    column is free). ``composite`` collapses to one weighted quadratic (F = 1). ``info`` receives ``rounds``, ``n_pinned``
+    (draws with a pinned column at exit), ``n_released``, ``iterations``, ``n_active`` (draws still working at the cap)."""
+    if objective not in OBJECTIVES:
+        return refuse(FAMILY_PARAM, "unknown refocus objective %r" % (objective,))
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    if not (np.isfinite(a).all() and np.isfinite(b).all() and np.isfinite(A).all()
+            and np.isfinite(lo).all() and np.isfinite(hi).all()):
+        return refuse(FAMILY_SOLVE, "the quadratic form holds a non-finite value; nothing can be solved")
+    if (lo > hi).any():
+        return refuse(FAMILY_SOLVE, "the box is inverted (lo > hi on a column); no point is feasible")
+    if objective == "composite":
+        w = np.full(a.shape[1], 1.0 / a.shape[1]) if weights is None else np.asarray(weights, float) / float(np.sum(weights))
+        a, b, A = (a * w).sum(axis=1)[:, None], np.einsum("f,nfp->np", w, b)[:, None, :], np.einsum("f,fpq->pq", w, A)[None]
+    n, F = a.shape
+    p = A.shape[-1]
+    lo = np.broadcast_to(lo, (n, p)).copy()
+    hi = np.broadcast_to(hi, (n, p)).copy()
+    max_rounds = round_cap(p)
+    rel_tol = 0.1 * tol
+    d_free, _q, _g, lam, it0 = _eg(a, b, A, tol=tol, max_iter=max_iter, straggler_iter=straggler_iter)
+    d = np.clip(d_free, lo, hi)
+    s = np.where(d_free > hi, 1, np.where(d_free < lo, -1, 0))        # the working set: the columns the clip moved
+    active = s.any(axis=1)                                            # a free solve inside the box is done
+    n_rel, iters, rnd = 0, [it0], 0
+    for rnd in range(1, max_rounds + 1):
+        idx_all = np.where(active)[0]
+        if idx_all.size == 0:
+            rnd -= 1
+            break
+        pats, inv = np.unique(s[idx_all], axis=0, return_inverse=True)
+        inv = np.asarray(inv).reshape(-1)
+        dnew = d.copy()
+        for gi_, pat in enumerate(pats):
+            idx = idx_all[inv == gi_]
+            fr = np.where(pat == 0)[0]
+            pn = np.where(pat != 0)[0]
+            v = d[idx][:, pn]
+            dd = d[idx].copy()
+            if fr.size:
+                a1 = a[idx] + 2.0 * np.einsum("mfk,mk->mf", b[idx][:, :, pn], v) \
+                    + np.einsum("mk,fkl,ml->mf", v, A[:, pn][:, :, pn], v)
+                b1 = b[idx][:, :, fr] + np.einsum("fjk,mk->mfj", A[:, fr][:, :, pn], v)
+                df, _qf, _gf, lf, it = _eg(a1, b1, A[:, fr][:, :, fr], tol=tol, max_iter=max_iter,
+                                           straggler_iter=straggler_iter)
+                iters.append(it)
+                dd[:, fr] = df
+            else:
+                qq = _qvals(a[idx], b[idx], A, dd)
+                lf = np.zeros((idx.size, F))
+                lf[np.arange(idx.size), qq.argmax(axis=1)] = 1.0
+            lam[idx] = lf
+            dnew[idx] = dd
+        ia = idx_all
+        d0, d1 = d[ia], dnew[ia]
+        step = d1 - d0
+        eps = 1e-12 * np.maximum(1.0, np.maximum(np.abs(lo[ia]), np.abs(hi[ia])))
+        outside = ((d1 > hi[ia] + eps) | (d1 < lo[ia] - eps)).any(axis=1)
+        with np.errstate(divide="ignore", invalid="ignore"):                      # the blocking step for the outside draws
+            t_hi = np.where(step > 0, (hi[ia] - d0) / step, np.inf)
+            t_lo = np.where(step < 0, (lo[ia] - d0) / step, np.inf)
+        tcol = np.where(s[ia] != 0, np.inf, np.minimum(t_hi, t_lo))
+        jblk = tcol.argmin(axis=1)
+        tb = np.clip(tcol[np.arange(ia.size), jblk], 0.0, 1.0)
+        dn_out = d0 + tb[:, None] * step
+        snew = s[ia].copy()
+        ob = np.where(outside)[0]
+        snew[ob, jblk[ob]] = np.where(step[ob, jblk[ob]] > 0, 1, -1)
+        dn_out[ob, jblk[ob]] = np.where(step[ob, jblk[ob]] > 0, hi[ia][ob, jblk[ob]], lo[ia][ob, jblk[ob]])
+        dacc = np.clip(np.where(outside[:, None], dn_out, d1), lo[ia], hi[ia])
+        la_ = lam[ia]                                                               # the KKT test for the accepted draws
+        grad = np.einsum("nf,nfp->np", la_, 2.0 * b[ia]) + 2.0 * np.einsum("nf,fpq,nq->np", la_, A, dacc)
+        Sii = np.maximum(np.einsum("npp->np", np.einsum("nf,fpq->npq", la_, A)), 1e-300)
+        wrong = ((s[ia] > 0) & (grad > 0)) | ((s[ia] < 0) & (grad < 0))
+        gain = np.where(wrong, grad * grad / (4.0 * Sii), 0.0)
+        rel = (~outside) & (gain.max(axis=1) > rel_tol)
+        j = gain.argmax(axis=1)
+        snew[np.where(rel)[0], j[rel]] = 0
+        n_rel += int(rel.sum())
+        d[ia] = dacc
+        s[ia] = snew
+        active[ia] = outside | rel
+    cert, g = box_certificate(a, b, A, d, lam, lo, hi)
+    if not (np.isfinite(d).all() and np.isfinite(cert).all()):
+        return refuse(FAMILY_SOLVE, "the box solve returned a non-finite value")
+    if info is not None:
+        info.update({"rounds": rnd, "n_pinned": int((s != 0).any(axis=1).sum()), "n_released": n_rel,
+                     "iterations": max(iters), "n_active": int(active.sum())})
+    return d, cert, g
+
+
+def undetermined(primal, cert, at_bound, threshold):
+    """(n,) bool: a draw over ``GAP_TOL`` whose value interval ``[primal - cert, primal]`` straddles threshold^2
+    (``primal - cert <= threshold^2 < primal``) and that is not at a fail limit. ``primal`` is max_f q_f (an upper bound on
+    the minimax value). A draw flagged at a fail limit fails whatever its value, so it is never undetermined.
+    Such a draw FAILS (flagged and counted); it no longer refuses the call."""
+    primal, cert = np.asarray(primal, float), np.asarray(cert, float)
+    t2 = float(threshold) ** 2
+    return (cert > GAP_TOL) & (primal - cert <= t2) & (primal > t2) & ~np.asarray(at_bound, bool)
 
 
 def clip_comp(d, limits):
@@ -703,30 +1011,20 @@ def column_sin(pack, i, j):
 
 
 # --------------------------------------------------------------------------- criteria and statistics
-def wilson(k, n, z=Z95):
-    if n <= 0:
-        return [None, None]
-    p = k / n
-    den = 1.0 + z * z / n
-    c = (p + z * z / (2 * n)) / den
-    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
-    return [max(0.0, c - h), min(1.0, c + h)]
-
-
 def p90_se(values, at_bound=None):
-    """(u - l) / 4 of the +-2 sigma rank band of the 0.9 order statistic (a failed trial sorts as +inf, like P90*);
-    None when a band end is not finite."""
+    """``(hi - lo) / 4`` of ``_pick.p90_ci`` on the sorted values (a failed trial sorts as +inf, like P90*): the exact-rank
+    band of the 0.9 order statistic. None when either band end is not finite (n below 36, or a failed trial
+    at a band rank)."""
     if at_bound is not None:
         values = [math.inf if f else v for v, f in zip(values, at_bound)]
-    lo, hi = _pick.p90_interval(values)
-    if not (math.isfinite(lo) and math.isfinite(hi)):
+    lo, hi = _pick.p90_ci(sorted(float(v) for v in values))
+    if lo is None or hi is None or not (math.isfinite(lo) and math.isfinite(hi)):
         return None
     return (hi - lo) / 4.0
 
 
 def criteria(worst, at_bound, *, threshold):
-    """The per-trial worst-field statistics: ``{stats, mean, std, best, worst, cumulative_probability, ses, wilson,
-    tail}``. ``stats`` is ``_tolerance_pick.stats`` unchanged; the composite statistics are not part of the output."""
+    """The per-trial worst-field statistics: ``{stats, mean, std, best, worst, cumulative_probability, ses, tail}``. ``stats`` is ``_tolerance_pick.stats`` unchanged; the composite statistics are not part of the output."""
     vals, ab = [float(v) for v in worst], [bool(x) for x in at_bound]
     n = len(vals)
     st = _pick.stats(vals, ab, threshold)
@@ -738,20 +1036,44 @@ def criteria(worst, at_bound, *, threshold):
             "cumulative_probability": {"%d%%" % p: percentile_from_sorted(srt, p) for p in (90, 80, 50, 20, 10)},
             "ses": {"yield": math.sqrt(p_y * (1 - p_y) / n), "tail": math.sqrt(tail * (1 - tail) / n),
                     "mean": sd / math.sqrt(n), "std": sd / math.sqrt(2 * (n - 1)), "p90_se": p90_se(vals, ab)},
-            "wilson": wilson(st["n_pass"], n), "tail": tail}
+            "tail": tail}
 
 
-def per_field(rms_f, at_bound, fields, threshold):
-    """The served ``per_field`` block: one ``_tolerance_pick.stats`` call per field; ``worst_field`` = the lowest
-    yield (a tie goes to the higher P90)."""
-    out = []
+def per_field(rms_f, at_bound, fields, threshold, image_rms=None, images=None):
+    """The served ``per_field`` block: one ``_tolerance_pick.stats`` call per user field; ``worst_field`` = the lowest
+    yield (a tie goes to the higher P90). With ``images`` (``image_fields``) and their ``image_rms`` columns it adds ``images`` (the same
+    entry, per image field, with its ``image`` and ``of_field``) and ``worst_image`` (None without an image)."""
     ab = [bool(x) for x in at_bound]
-    for f in range(rms_f.shape[1]):
-        s = _pick.stats([float(v) for v in rms_f[:, f]], ab, threshold)
-        out.append({"index": f, "hx": fields[f]["hx"], "hy": fields[f]["hy"], "n_trials": s["n_trials"],
-                    "n_pass": s["n_pass"], "yield": s["yield"], "p90": s["p90"]})
+
+    def entry(col, head):
+        s = _pick.stats([float(v) for v in col], ab, threshold)
+        return dict(head, n_trials=s["n_trials"], n_pass=s["n_pass"], **{"yield": s["yield"]}, p90=s["p90"])
+    out = [entry(rms_f[:, f], {"index": f, "hx": fields[f]["hx"], "hy": fields[f]["hy"]}) for f in range(rms_f.shape[1])]
     worst = min(range(len(out)), key=lambda i: (out[i]["yield"], -out[i]["p90"]))
-    return _pick._clean({"threshold": threshold, "fields": out, "worst_field": worst})
+    block = {"threshold": threshold, "fields": out, "worst_field": worst}
+    if images is not None:
+        imgs = [entry(image_rms[:, k], dict(im)) for k, im in enumerate(images)]
+        block["images"] = imgs
+        block["worst_image"] = (min(range(len(imgs)), key=lambda i: (imgs[i]["yield"], -imgs[i]["p90"])) if imgs else None)
+    return _pick._clean(block)
+
+
+def _image_warnings(pack):
+    """The two image-model disclosures: a user field whose three images do not reach every distinct point of its symmetric orbit
+    (the numbers are counted: a field on the y axis is complete, one on the x axis reaches 3 of 4, a generic one 4 of 8) and a folded
+    tilt or decenter row (charged as a scalar, so its rotated images are not modelled)."""
+    out = []
+    short = [(f, orbit_reach(fl)) for f, fl in enumerate(pack.fields) if not _on_axis(fl)]
+    short = [(f, r, o) for f, (r, o) in short if r < o]
+    if short:
+        out.append("image_orbit_incomplete: " + ", ".join(json.dumps(f) for f, _r, _o in short)
+                   + "; the field and its three images reach fewer distinct symmetric points than the field has, the rest are not scored ("
+                   + ", ".join("field %d: %d of %d" % t for t in short) + ")")
+    demoted = [k for k, m in zip(pack.keys, pack.mode) if m == "fold" and k.split("|")[0] in _IMAGE_ROW_CODES]
+    if demoted:
+        out.append("image_demoted_asymmetric_rows: %s; a folded tilt or decenter row is charged as a scalar, so its rotated "
+                   "images are not modelled" % ", ".join(demoted))
+    return out
 
 
 def _check_limits(pack, p_labels):
@@ -778,8 +1100,9 @@ def _gauge_id(pack, seed, n, threshold, order, objective):
 
 
 def evaluate(pack, *, threshold, n=10000, order=None, objective=REFOCUS_OBJECTIVE, full=False):
-    """The in-loop gauge: draws, vectors, the per-draw compensator solve, clip and fail, then the statistics of the
-    judge's per-trial value ``max_f sqrt(rms2_f(d) + fold)``. Never raises.
+    """The in-loop gauge: draws, vectors, the per-draw box-constrained compensator solve (no clip) over the user fields AND their -y and +-x
+    images (one shared ``d``), the fail at a limit, then the statistics of the per-trial value ``max_f sqrt(rms2_f(d) + fold)`` over all of them.
+    Refuses a tilt/decenter row the image model cannot score (``image_scope``). Never raises.
 
     Refuses ``gauge_composite_off`` when the pack's admitted nominal offset ``|delta0_rms2|`` is over
     ``DELTA0_THRESHOLD_FRAC`` (10 %) of threshold^2 (the offset is not part of the per-trial value, so a big one would be
@@ -816,45 +1139,54 @@ def _evaluate(pack, threshold, n, order, objective, full):
     lim = _check_limits(pack, pack.comp_labels)
     if is_refusal(lim):
         return lim
+    warnings += _image_warnings(pack)
+    scope = image_scope(pack)                                # a saved pack cannot bypass the acquisition's image refusals
+    if scope is not None:
+        return scope
+    try:
+        maps = column_maps(pack.comp_labels)
+    except ValueError as exc:
+        return refuse(FAMILY_INPUT, "the pack's compensator columns have no image model: %s" % exc)
     U = draw_units(pack.keys, n)
     X = offsets(pack.rows, U)
     Z = field_vectors(pack, X, order=order)
     fold = fold_rms2(pack, X)
-    a, b, A = field_quad(pack, Z, pack.C)
+    a, b, A, src = stacked_quad(pack, X, Z, order, maps)     # the user fields, then their mir, rot and inv images: ONE compensator set
+    del Z
     info = {}
-    sol = solve_comp(a, b, A, objective, weights=pack.field_w, info=info, tol=GAP_TOL, max_iter=MAX_ITER)
-    if is_refusal(sol):
-        return sol
-    d, gap = sol
-    if not np.isfinite(d).all() or not np.isfinite(gap).all():
-        return refuse(FAMILY_SOLVE, "the compensator solve returned a non-finite value")
     gi = pack.comp_labels.index(AIRGAP_LABEL) if AIRGAP_LABEL in pack.comp_labels else None
     gm = None if gi is None else X @ pack.gap_move           # the gap carrier's own move by the rows (the absolute-offset rule)
-    dc, at_min, at_max = clip_comp_offset(d, lim, gi, gm)
-    q = a + 2.0 * np.einsum("nfp,np->nf", b, dc) + np.einsum("np,fpq,nq->nf", dc, A, dc) + fold[:, None]
+    lo_b, hi_b = comp_box(lim, n, gi, gm)
+    sol = box_solve(a, b, A, lo_b, hi_b, objective, weights=pack.field_w[src], info=info, tol=GAP_TOL, max_iter=MAX_ITER)
+    if is_refusal(sol):
+        return sol
+    d, cert, gvec = sol                                      # d is feasible: every compensator is inside its box, so it is scored as it is
+    _dc, at_min, at_max = clip_comp_offset(d, lim, gi, gm)   # the band rule only: the clip of a feasible d is a no-op
+    q = a + 2.0 * np.einsum("nfp,np->nf", b, d) + np.einsum("np,fpq,nq->nf", d, A, d) + fold[:, None]
     fail_cols = [i for i, lab in enumerate(pack.comp_labels) if lab in FAIL_LABELS]      # the push, tilt and gap labels: focus is not one
-    far_past = far_past_fail_bound(d, lim, fail_cols, gi, gm)
-    und_raw = undetermined(q.max(axis=1), gap, any_clipped(at_min, at_max), threshold)
-    und = und_raw & ~far_past      # D1: an unconverged draw far past a fail bound keeps its clipped value and its at-bound flag, so it fails
-    n_far_past_failed = int((und_raw & far_past).sum())
-    n_unconverged = int((gap > GAP_TOL).sum())
-    if und.any():
-        return refuse(FAMILY_SOLVE, "%d of %d draws are over the duality-gap tolerance %.0e after %d iterations and their "
-                      "pass/fail is undetermined (the interval [primal - gap, primal] straddles threshold^2, or the draw has a "
-                      "compensator clipped at a bound); max gap %.2e" % (int(und.sum()), n, GAP_TOL, MAX_ITER + STRAGGLER_ITER,
-                                                                         float(gap[und].max())))
+    at_lim = ((at_min | at_max)[:, fail_cols].any(axis=1) if fail_cols else np.zeros(n, bool))
+    over = cert > GAP_TOL
+    # an unconverged draw whose interval straddles threshold^2 and is not at a fail limit FAILS and is flagged (owner);
+    # the composite certificate bounds the weighted quadratic, not the per-field maximum, so it decides nothing about q.max
+    und = np.zeros(n, bool) if objective == "composite" else undetermined(q.max(axis=1), cert, at_lim, threshold)
+    cal = np.zeros(n, bool) if objective == "composite" else (over & certified_at_limit(gvec, cert, lim, fail_cols))
+    n_unconverged = int(over.sum())
+    n_certified_at_limit = int(cal.sum())
+    # the straddle-forced fails the certificate does NOT prove at a limit (flagged or not): disjoint from n_certified_at_limit
+    n_straddle_failed = 0 if objective == "composite" else int((undetermined(q.max(axis=1), cert, np.zeros(n, bool), threshold) & ~cal).sum())
     if (q < -NEG_EPS).any():
         return refuse(FAMILY_MODEL, "a total RMS^2 below -%.0e waves^2 (min %.3e): the linear model is invalid"
                       % (NEG_EPS, float(q.min())))
     n_clamped = int(((q < 0) & (q >= -NEG_EPS)).sum())
-    rms_f = np.sqrt(np.maximum(q, 0.0))
-    worst = rms_f.max(axis=1)
+    rms_all = np.sqrt(np.maximum(q, 0.0))
+    rms_f, image_rms = rms_all[:, :pack.F], rms_all[:, pack.F:]
+    worst = rms_all.max(axis=1)                              # the worst over the user fields AND their images
     push_cols = [i for i, lab in enumerate(pack.comp_labels) if lab in PUSH_FAIL_LABELS]
     push_b = ((at_min | at_max)[:, push_cols].any(axis=1) if push_cols else np.zeros(n, bool))
-    at_bound = ((at_min | at_max)[:, fail_cols].any(axis=1) if fail_cols else np.zeros(n, bool))      # = push_b OR the gap's flags
+    at_bound = at_lim | und                                  # = push_b OR the gap's flags OR the straddle flags
     ag = None
     if gi is not None:
-        ag = _airgap_block(pack, objective, lim, gi, d, gm, at_min, at_max, warnings)
+        ag = _airgap_block(pack, objective, lim, gi, d, gm, at_min, at_max, warnings, maps, order)
         if is_refusal(ag):
             return ag
     vals, ab = [float(v) for v in worst], [bool(x) for x in at_bound]
@@ -863,7 +1195,7 @@ def _evaluate(pack, threshold, n, order, objective, full):
     nom = float(np.sqrt(poly_rms2(pack, pack.z0[None])[0].max()))
     focus_i = pack.comp_labels.index("focus") if "focus" in pack.comp_labels else None
     fb = int((at_min | at_max)[:, focus_i].sum()) if focus_i is not None else 0
-    comp_stats = [{"label": lab, "nominal": 0.0, "mean": float(dc[:, i].mean()), "std_dev": float(dc[:, i].std(ddof=1))}
+    comp_stats = [{"label": lab, "nominal": 0.0, "mean": float(d[:, i].mean()), "std_dev": float(d[:, i].std(ddof=1))}
                   for i, lab in enumerate(pack.comp_labels)]
     axes = [{"label": pack.comp_labels[i], "n_at_min": int(at_min[:, i].sum()), "n_at_max": int(at_max[:, i].sum())}
             for i in range(len(pack.comp_labels))]
@@ -871,11 +1203,11 @@ def _evaluate(pack, threshold, n, order, objective, full):
     res = {"ok": True, "nominal_criterion": nom,
            "monte_carlo": {"mean": crit["mean"], "std_dev": crit["std"], "best": crit["best"], "worst": crit["worst"],
                            "cumulative_probability": crit["cumulative_probability"]},
-           "yield_stats": dict(_pick._clean({k: st[k] for k in ("n_trials", "n_pass", "yield", "n_at_bound", "p90")}),
-                               n_failed_far_past_bound=n_far_past_failed),
-           "per_field": per_field(rms_f, at_bound, pack.fields, threshold),
+           "yield_stats": _pick._clean({k: st[k] for k in ("n_trials", "n_pass", "yield", "n_at_bound", "p90")}),
+           "per_field": per_field(rms_f, at_bound, pack.fields, threshold, image_rms, image_fields(pack.fields)),
            "compensator_statistics": comp_stats, "axes": axes, "values": vals, "at_bound": ab,
-           "gauge": {"role": "screen", "id": gid, "order": order, "refocus_objective": objective, "seed": SEED,
+           "gauge": {"role": "screen", "id": gid, "model_rev": MODEL_REV, "field_table": [[round(float(f["hx"]), 9), round(float(f["hy"]), 9)] for f in pack.fields],
+                     "order": order, "refocus_objective": objective, "seed": SEED,
                      "n": n, "threshold": threshold, "pack_sha": pack.sha, "topology_digest": pack.topology_digest,
                      "pairing_key": [pack.rule_id, SEED, n, sorted([k, w] for k, w in zip(pack.keys, pack.width))],
                      "composition": {"variant_id": COMPOSITION, "route": "batch_opd", "terms": pack.T,
@@ -883,74 +1215,58 @@ def _evaluate(pack, threshold, n, order, objective, full):
                      "folded_share": fs["share"],
                      "compensators": sorted([lab, float(lo), float(hi)] for lab, (lo, hi) in zip(pack.comp_labels, lim)),
                      "focus_at_bound": fb, "warnings": warnings,
-                     "solve": {"objective": objective, "max_gap": float(gap.max()), "n_unconverged": n_unconverged, "iterations": info.get("iterations"),
-                               "n_clamped": n_clamped},
-                     "ses": crit["ses"], "wilson": crit["wilson"], "tail": crit["tail"]},
-           "_arrays": {"worst": worst, "field_rms": rms_f, "at_bound": at_bound}}
+                     "solve": {"objective": objective, "method": "box_active_set", "max_gap": float(cert.max()),
+                               "n_unconverged": n_unconverged, "n_certified_at_limit": n_certified_at_limit,
+                               "n_straddle_failed": n_straddle_failed,
+                               "iterations": info.get("iterations"), "rounds": info.get("rounds"),
+                               "n_pinned": info.get("n_pinned"), "n_released": info.get("n_released"), "n_clamped": n_clamped},
+                     "ses": crit["ses"], "tail": crit["tail"]},
+           "_arrays": {"worst": worst, "field_rms": rms_f, "image_rms": image_rms, "at_bound": at_bound}}
     if full:
         res["per_trial"], res["per_trial_at_bound"] = vals, ab
     if isinstance(pack.doc.get("push"), dict):   # a refocus-only pack keeps its block byte-identical
         res["gauge"]["push_group"] = pack.doc["push"].get("group")
-    if ag is not None:                           # a call without a gap carries none of these keys
+    if push_cols or isinstance(pack.doc.get("push"), dict) or ag is not None:
+        res["push_flags"] = [bool(x) for x in push_b]    # a push (or gap) call always carries its own flags: at_bound also holds the straddle
+    if ag is not None:                          # a call without a gap carries none of these keys
         res["gauge"]["airgap_surface"] = ag["block"]["surface"]
         res["gauge"]["nominal_compensated"] = ag["block"]["nominal_compensated"]
         res["airgap"] = ag["block"]
-        res["push_flags"] = [bool(x) for x in push_b]
+        res["straddle_flags"] = [bool(x) for x in und]       # a failed straddle is its own flag set: it rides neither push nor gap
         res["gap_flags"] = [bool(x) for x in ag["flags"]]
     return res
 
 
-def _pinned_nominal(a0, b0, A0, d0, lim, gi, t, objective, weights):
-    """The X = 0 compensator vector with the gap held at its clipped shift ``e = clip(d0[gi], -t, t)`` (native's bounded DLS): the
-    other columns are re-solved on the quadratic with the gap folded in (``a' = a + 2 b_g e + A_gg e^2``, ``b' = b_o + A_og e``,
-    ``A' = A_oo``) by ``solve_comp`` (same objective and weights), then the draws' clip rule is applied to them. A re-solve that is
-    over the duality-gap tolerance is used anyway (``nominal_shift_reason`` speaks for the free solve only). Or a refusal."""
-    e = float(np.clip(d0[0, gi], -t, t))
-    o = [i for i in range(d0.shape[1]) if i != gi]
-    dn = np.array(d0, float)
-    dn[0, gi] = e
-    if o:
-        a1 = a0 + 2.0 * b0[..., gi] * e + A0[:, gi, gi] * e * e
-        b1 = b0[..., o] + (A0[:, o, gi] * e)[None]
-        A1 = A0[:, o][:, :, o]
-        sol = solve_comp(a1, b1, A1, objective, weights=weights, tol=GAP_TOL, max_iter=MAX_ITER)
-        if is_refusal(sol):
-            return sol
-        d1, g1 = sol
-        if not (np.isfinite(d1).all() and np.isfinite(g1).all()):
-            return refuse(FAMILY_SOLVE, "the pinned nominal re-optimisation returned a non-finite value")
-        dn[0, o] = d1[0]
-    dc, _mn, _mx = clip_comp_offset(dn, lim, gi, np.zeros(1))
-    return dc
-
-
-def _airgap_block(pack, objective, lim, gi, d, gm, at_min, at_max, warnings):
+def _airgap_block(pack, objective, lim, gi, d, gm, at_min, at_max, warnings, maps, order):
     """The gap's own report: ``{"flags": (n,) bool, "block": {...}}`` or a refusal; appends its warnings.
 
-    ``block`` is the gauge-side ``run_summary.airgap``: the clipped absolute offsets' extrema, the counts, the nominal
-    re-optimisation (the X = 0 draw solved once: the pack's z0, no fold, the draws' own objective and weights, the nominal
-    criterion's convention). ``nominal_compensated`` is the free solve's value when its gap move is inside +-travel; otherwise the gap
-    is held at the clipped ``nominal_shift`` and the OTHER columns are re-solved (``_pinned_nominal``), so it matches the bounded
-    ``nominal_shift``. ``nominal_shift_unbounded`` is the free solve's raw gap move. ``focus_sin`` and the column's nonlinearity. ``warnings`` takes the three served warnings."""
+    ``block`` is the gauge-side ``run_summary.airgap``: the extrema of the box solution's absolute gap offsets, the counts, the
+    nominal re-optimisation (the X = 0 draw solved by ``box_solve`` in its own gap box ``[-t, t]``: the pack's z0 at the user fields
+    AND their images (``stacked_quad``, as the draws), no fold, the draws' own objective and weights, the nominal criterion's
+    convention). ``nominal_shift`` is that solve's gap move, None
+    (reason ``unconverged``) when its box certificate is over ``GAP_TOL``; ``nominal_compensated`` is its value.
+    ``nominal_shift_unbounded`` is the FREE solve's raw gap move. ``focus_sin`` and the column's nonlinearity. ``warnings``
+    takes the three served warnings."""
     t = float(lim[gi][1])
-    a0, b0, A0 = field_quad(pack, pack.z0[None], pack.C)
-    sol = solve_comp(a0, b0, A0, objective, weights=pack.field_w, tol=GAP_TOL, max_iter=MAX_ITER)
+    a0, b0, A0, src0 = stacked_quad(pack, np.zeros((1, pack.K)), pack.z0[None], order, maps, same_z=True)
+    sol = solve_comp(a0, b0, A0, objective, weights=pack.field_w[src0], tol=GAP_TOL, max_iter=MAX_ITER)
     if is_refusal(sol):
         return sol
     d0, gap0 = sol
     if not (np.isfinite(d0).all() and np.isfinite(gap0).all()):
         return refuse(FAMILY_SOLVE, "the nominal re-optimisation returned a non-finite value")
-    dn = d0
-    if abs(float(d0[0, gi])) > t:      # the free solve wants the gap past its travel: hold the gap at the bound, re-solve the rest
-        dn = _pinned_nominal(a0, b0, A0, d0, lim, gi, t, objective, pack.field_w)
-        if is_refusal(dn):
-            return dn
+    lo0, hi0 = comp_box(lim, 1, gi, np.zeros(1))
+    box = box_solve(a0, b0, A0, lo0, hi0, objective, weights=pack.field_w[src0], tol=GAP_TOL, max_iter=MAX_ITER)
+    if is_refusal(box):
+        return box
+    dn, cert0, _g0 = box
     q0 = a0 + 2.0 * np.einsum("nfp,np->nf", b0, dn) + np.einsum("np,fpq,nq->nf", dn, A0, dn)
-    unconverged = bool(gap0[0] > GAP_TOL)      # the X = 0 draw's duality gap: over tolerance, its move is not a minimax answer
-    shift_raw = None if unconverged else float(d0[0, gi])
-    shift = None if shift_raw is None else float(np.clip(shift_raw, -t, t))      # native's meaning: its DLS is bounded (owner D2)
+    unconverged = bool(cert0[0] > GAP_TOL)      # the X = 0 box solve's certificate: over tolerance, its move is not a minimax answer
+    shift = None if unconverged else float(dn[0, gi])
+    shift_raw = None if gap0[0] > GAP_TOL else float(d0[0, gi])      # the free solve's raw move
     e = np.clip(d[:, gi] + gm, -t, t)
     flags = at_min[:, gi] | at_max[:, gi]
+    share = float(flags.mean())
     fi = pack.comp_labels.index("focus") if "focus" in pack.comp_labels else None
     fsin = None if fi is None else column_sin(pack, gi, fi)
     nonlin = ((pack.doc.get("columns") or {}).get(AIRGAP_LABEL) or {}).get("nonlinearity")
@@ -958,15 +1274,16 @@ def _airgap_block(pack, objective, lim, gi, d, gm, at_min, at_max, warnings):
     nominal_lde = ag.get("nominal_lde")
     if shift is not None and abs(shift) > t / 2.0:
         warnings.append(
-            f"airgap_nominal_shift: the DLS moved the gap's nominal by {shift:+.6g} (travel +-{t:g}); more than "
-            "half the travel went to the nominal, so a trial at the limit fails and few trials can pass; the numbers are "
+            f"airgap_nominal_shift: the DLS moved the gap's nominal by {shift:+.6g} (travel +-{t:g}), more than half the travel "
+            "(half the travel is the owner's warning threshold); "
+            f"{100 * share:.1f} % of trials end at the gap's limit and fail under the at-limit rule; the numbers are "
             "for the lens with the gap compensator, not for the shipped lens"
-            + ("" if shift_raw == shift else f" (the unbounded solve moved it by {shift_raw:+.6g})"))
+            + ("" if (shift_raw is None or shift_raw == shift) else f" (the unbounded solve moved it by {shift_raw:+.6g})"))
     if fsin is not None and fsin < AIRGAP_NEAR_FOCUS:
         warnings.append(
-            f"airgap_near_focus: the gap column is within {fsin:.3g} (sine of the angle) of the focus column, so what the gap "
-            f"adds once refocus has taken its share is under {100 * AIRGAP_NEAR_FOCUS:g} % of its column; its gain rests on the "
-            "model's least accurate direction")
+            f"airgap_near_focus: in the metric summed over the user fields, the gap column is within {fsin:.3g} (sine of the "
+            f"angle) of the focus column, a lever strength per unit travel under {100 * AIRGAP_NEAR_FOCUS:g} %; it is not a share "
+            "of the residual and not per field, and its gain rests on the model's least accurate direction")
     if _fin(nonlin) and nonlin > AIRGAP_NONLINEAR:
         warnings.append(
             f"airgap_column_nonlinear: the gap column's even part is {100 * nonlin:.3g} % of its odd part at +-{t:g} "
@@ -1026,6 +1343,17 @@ def _diff(value, se):
             "resolved": bool(ok and abs(value) > 2.0 * se)}
 
 
+MCNEMAR_EXACT_BELOW = 25   # b + c below this: exact test; at 25 and above the paired Wald z = 2 (the usual convention)
+
+
+def _mcnemar_exact_p(b, c):
+    """Two-sided exact McNemar p: ``min(1, 2 P(X <= min(b, c)))`` for ``X ~ Binomial(b + c, 0.5)``; 1.0 when b + c is 0."""
+    m = b + c
+    if m == 0:
+        return 1.0
+    return min(1.0, 2.0 * sum(math.comb(m, i) for i in range(min(b, c) + 1)) / 2.0 ** m)
+
+
 def _yield_diff(pass_a, pass_b, paired_mode):
     n_a, n_b = len(pass_a), len(pass_b)
     if paired_mode:
@@ -1033,7 +1361,13 @@ def _yield_diff(pass_a, pass_b, paired_mode):
         dp = (b - c) / n_a
         se = math.sqrt(max(b + c - (b - c) ** 2 / n_a, 0.0)) / n_a
         out = _diff(dp, se)
-        out["resolved"] = bool(out["resolved"] and b + c >= 10)
+        if b + c < MCNEMAR_EXACT_BELOW:
+            # D31: exact two-sided McNemar (binomial b of b + c at 0.5); the Wald se is still served
+            out["p_value"] = _mcnemar_exact_p(b, c)
+            out["resolved"] = bool(out["value"] is not None and out["p_value"] <= 0.05)
+            out["method"] = "mcnemar_exact"
+        else:
+            out["method"] = "paired_wald"
         return out
     pa, pb = pass_a.mean(), pass_b.mean()
     pooled = (pass_a.sum() + pass_b.sum()) / (n_a + n_b)
@@ -1048,16 +1382,27 @@ def _compensators_differ(ga, gb):
             or ga.get("airgap_surface") != gb.get("airgap_surface"))
 
 
+def _fields_differ(ga, gb):
+    """True when the two results' user-field tables differ or either is missing: equal image counts do not make two results
+    comparable (an edit of one field from hy = 0.7 to 0.2 keeps the counts), so the table is part of the pairing identity."""
+    fa, fb = ga.get("field_table"), gb.get("field_table")
+    return fa is None or fb is None or fa != fb
+
+
 def _mismatch(ra, rb):
     ga, gb = ra["gauge"], rb["gauge"]
     pa, pb = ga["pairing_key"], gb["pairing_key"]
     for name, i in (("rule_id", 0), ("seed", 1), ("n", 2), ("row set", 3)):
         if pa[i] != pb[i]:
             return name
+    if ga.get("model_rev") is None or ga.get("model_rev") != gb.get("model_rev"):
+        return "model_rev"           # values of two model revisions are not comparable (rev 3 scores the image fields); a missing rev is a rev-1/2 result
     if _compensators_differ(ga, gb):
         return "compensator"
     if ga.get("topology_digest") is None or ga.get("topology_digest") != gb.get("topology_digest"):
         return "topology"
+    if _fields_differ(ga, gb):
+        return "fields"
     if ga.get("threshold") != gb.get("threshold"):
         return "threshold"
     return None
@@ -1072,13 +1417,21 @@ def paired(res_a, res_b):
     reason = _mismatch(res_a, res_b)
     mode = reason is None
     ar, br = res_a["_arrays"], res_b["_arrays"]
-    if ar["field_rms"].shape[1] != br["field_rms"].shape[1]:
+    n_fa, n_fb = ar["field_rms"].shape[1], br["field_rms"].shape[1]
+    wrong_fields = _fields_differ(res_a["gauge"], res_b["gauge"])     # the table differs whenever the count does: it comes first
+    if n_fa != n_fb and not wrong_fields:
         return refuse(FAMILY_PARAM, "the two results have different field counts")
+    ia, ib = ar.get("image_rms"), br.get("image_rms")
+    n_ia, n_ib = (0 if ia is None else ia.shape[1]), (0 if ib is None else ib.shape[1])
+    # a field table that differs comes FIRST: the image counts then differ because the fields do (a field moved onto the axis), and the
+    # pair is served independent for ``fields`` with no difference, not refused; the same table with different counts is a bad input
+    if n_ia != n_ib and not wrong_fields:
+        return refuse(FAMILY_PARAM, "the two results have different image counts")
     n_a, n_b = len(ar["worst"]), len(br["worst"])
     thr_a, thr_b = res_a["gauge"]["threshold"], res_b["gauge"]["threshold"]
 
-    def passed(arr, f, thr):
-        v = arr["worst"] if f is None else arr["field_rms"][:, f]
+    def passed(arr, f, thr, images=False):
+        v = arr["worst"] if f is None else arr["image_rms" if images else "field_rms"][:, f]
         return (~arr["at_bound"]) & (v <= thr)
 
     d_yield = _yield_diff(passed(ar, None, thr_a), passed(br, None, thr_b), mode)
@@ -1109,23 +1462,30 @@ def paired(res_a, res_b):
     if d["resolved"]:
         verdict = "gain" if d["value"] * sign > 0 else "loss"
     fields = []
-    for f in range(ar["field_rms"].shape[1]):
-        fields.append({"index": f, "d_yield": _yield_diff(passed(ar, f, thr_a), passed(br, f, thr_b), mode)})
-    no_loss = not any(x["d_yield"]["resolved"] and x["d_yield"]["value"] < 0 for x in fields)
+    for f in range(max(n_fa, n_fb)):
+        fields.append({"index": f, "d_yield": None if n_fa != n_fb else _yield_diff(passed(ar, f, thr_a), passed(br, f, thr_b), mode)})
+    if n_ia != n_ib:             # different field tables, so image k of A and of B are not the same field: no difference to take
+        images = [{"index": k, "d_yield": None} for k in range(max(n_ia, n_ib))]
+    else:
+        images = [{"index": k, "d_yield": _yield_diff(passed(ar, k, thr_a, True), passed(br, k, thr_b, True), mode)} for k in range(n_ia)]
+    no_loss = not any(x["d_yield"] is not None and x["d_yield"]["resolved"] and x["d_yield"]["value"] < 0 for x in fields + images)
     topo_a, topo_b = res_a["gauge"].get("topology_digest"), res_b["gauge"].get("topology_digest")
     wrong_bar = thr_a != thr_b
     wrong_lens = topo_a is None or topo_a != topo_b
     wrong_comp = _compensators_differ(res_a["gauge"], res_b["gauge"])
-    if wrong_bar or wrong_lens or wrong_comp:   # different bars / lenses / compensator sets, whatever `reason` names first
+    if wrong_bar or wrong_lens or wrong_comp or wrong_fields:   # different bars / lenses / compensator sets / field tables, whatever `reason` names first
         verdict, no_loss, stat = None, None, None   # `statistic` names the block that would decide the verdict
         # the bar-dependent diffs compare two different bars; on a different lens every diff compares two lenses
         d_yield, d_tail = None, None
-        for entry in fields:
+        for entry in fields + images:
             entry["d_yield"] = None
-    if wrong_lens or wrong_comp:   # a different compensator set changes every value, so no diff of the two is a diff of the lens
+    if wrong_lens or wrong_comp or wrong_fields:   # a different compensator set or field table changes every value, so no diff of the two is a diff of the lens
         d_p90, d_mean = None, None
     return {"pairing": "paired" if mode else "independent", "reason": reason, "d_yield": d_yield, "d_p90": d_p90,
             "d_mean": d_mean, "d_tail": d_tail, "statistic": stat, "verdict": verdict,
             "n_common": min(n_a, n_b) if mode else 0,
             "topology_same": topo_a is not None and topo_a == topo_b,
-            "fields": fields, "no_field_loss": no_loss}
+            "fields": fields, "images": images, "no_field_loss": no_loss,
+            # D30: the screen's honest name, same value. `no_field_loss` stays as an alias for one release.
+            # It is a low-power screen (no per-field loss resolved), not proof that no field lost yield.
+            "no_resolved_field_loss": no_loss}

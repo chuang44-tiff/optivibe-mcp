@@ -35,9 +35,16 @@ from . import cb_surface
 # The merit-function row cells a snapshot reads (the engine's parameter columns).
 _CELL_COLS = range(2, 10)
 
-# LDE doubles compare at 1e-12 relative (floor 1): 2500x the measured one-ulp / 15th-digit
-# residue (4e-16), and far below any optical meaning.
+# LDE doubles compare at 1e-12 relative to their OWN magnitude (no floor of 1): 2500x the
+# measured one-ulp / 15th-digit residue (4e-16). Far below any optical meaning for R / T / conic / SD;
+# an even-asphere coefficient can be 1e-12 or smaller, where the old floor of 1 made the bound absolute
+# and swallowed a real change, so the bound follows each value.
 LDE_REL_TOL = 1e-12
+# The only absolute allowance, for an exact zero only (it has no magnitude to be relative to); a nonzero value is
+# compared purely relative. High-order Even Asphere terms in mm can be 1e-30 or smaller (a 16th-order term on a 50-100 mm
+# semi-diameter reaches 1e-28..1e-33), so an epsilon added to every compare would swallow a real change in them. The live
+# check reports the largest relative residual seen on a real aspheric lens.
+LDE_ABS_EPS = 1e-30
 # The zero-tilt layout check: the measured round trip is 3e-14; refuse past 1e-9.
 ZERO_TILT_TOL = 1e-9
 
@@ -103,11 +110,14 @@ def _same_g15(a, b):
 
 
 def _close_lde(a, b):
-    """The LDE-double compare: equal, or within ``LDE_REL_TOL`` relative (floor 1)."""
+    """The LDE-double compare: equal, or within ``LDE_REL_TOL`` of ``|a|`` (no floor of 1); ``a == 0`` allows ``LDE_ABS_EPS``."""
     if _same(a, b):
         return True
-    return (isinstance(a, float) and isinstance(b, float) and math.isfinite(a)
-            and math.isfinite(b) and abs(a - b) <= LDE_REL_TOL * max(1.0, abs(a)))
+    if not (isinstance(a, float) and isinstance(b, float) and math.isfinite(a) and math.isfinite(b)):
+        return False
+    if a == 0.0:
+        return abs(b) <= LDE_ABS_EPS
+    return abs(a - b) <= LDE_REL_TOL * abs(a)
 
 
 def _tok(value):

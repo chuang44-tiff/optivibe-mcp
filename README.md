@@ -9,7 +9,8 @@ It is experimental.
 ![An agent's design run replayed in the run viewer: the brief, the optimizer at work, subagents reviewing a saved lens, the kept best, then the glass and tolerancing stages](doc/run-viewer/run-viewer.gif)
 
 *Replayed in the run viewer: an agent reworks a 60× objective into a 10× / NA 0.45 objective, with subagents reviewing
-its saved lenses, then finishes the glass and tolerances it for the build. [The runs, and how they were measured](demos/opus-chains-0-2-6/README.md).*
+its saved lenses, then finishes the glass and tolerances it for the build. Newer: [five lenses designed end to end by
+unattended agents, then judged as built](demos/demo-0-2-8/README.md).*
 
 | | |
 |---|---|
@@ -18,7 +19,7 @@ its saved lenses, then finishes the glass and tolerances it for the build. [The 
 | **Glass choice** | finds the elements that carry the colour and trials swaps against a control |
 | **Tolerancing** | as-built yield, and a skill that makes a finished lens less sensitive |
 | **Run viewer** | a local page that follows the run as the agent works |
-| **Demos** | each ships its brief and lens files, with a script that re-measures them |
+| **Demos** | each demo in the Demos table ships its brief and lens files, with a script that re-measures them |
 
 **Help wanted:** try it on your own lenses and [tell us](#help-wanted) what worked and what didn't.
 
@@ -47,7 +48,7 @@ clients, a clone install, the manual install and the reference data in detail: [
 
 ### Or install it as a Claude Code plugin
 
-<p align="center"><img src="doc/ad/optivibe-ad.gif" width="360" alt="OptiVibe in 20 seconds: an AI agent redesigns a microscope objective in Claude Code, its reviewer subagents give feedback, and two commands install the plugin."></p>
+<p align="center"><img src="doc/ad/optivibe-ad.gif" width="360" alt="OptiVibe in 23 seconds: an AI agent redesigns a microscope objective in Claude Code, its reviewer subagents give feedback, a tolerance analyst reads the as-built yield, and two commands install the plugin."></p>
 
 One plugin brings the server, the skills, the subagents and the hooks; no clone and no venv. It needs
 [uv](https://docs.astral.sh/uv/) on your PATH and, as above, a ZOS-API licensed OpticStudio.
@@ -55,7 +56,7 @@ One plugin brings the server, the skills, the subagents and the hooks; no clone 
 ```powershell
 claude plugin marketplace add https://github.com/chuang44-tiff/optivibe-mcp
 claude plugin install optivibe@optivibe
-uvx --python 3.11 --from optivibe-mcp==0.2.7 python -m optivibe_reference.build_data --probe
+uvx --python 3.11 --from optivibe-mcp==0.2.8 python -m optivibe_reference.build_data --probe
 ```
 
 The first start downloads Python 3.11 and the package (about 20 s, network needed); later starts take about a second.
@@ -93,9 +94,7 @@ generate it from your own licensed OpticStudio install.
 | Demo | Result |
 |---|---|
 | [A 60× objective reworked into a 10× apochromat, unattended](demos/walk-in-10x/README.md) | Strehl ≥ 0.935 at all four field points in one run |
-| [Two agent chains on 0.2.6: a 10× objective and a 266 nm wafer objective](demos/opus-chains-0-2-6/README.md) | On the 10×, the share of simulated builds diffraction limited rose at each step: 18.3 %, 26.3 %, 32.6 % |
-| [The same job on a local model](demos/local-model-10x/README.md) | Strehl ≥ 0.834 with a tuned brief; the page says where it trails Opus |
-| [Refining a 20× zoom](demos/zoom-20x/README.md) | Blur at the worst zoom position more than halved; the distortion target missed |
+| [Five lenses designed end to end, then judged as built](demos/demo-0-2-8/README.md) | Six unattended runs; five lenses judged by an independent Monte Carlo judge (two cameras, a 10× objective, a scan lens, an LWIR lens), each yield on its own tolerance table, with its shortcomings |
 | [Does the agent design better when it sees the drawing?](demos/vision-ab/README.md) | Every vision run made a shorter lens: 70–100 mm against 140–221 mm |
 | [The glass step against OpticStudio's Hammer](demos/glass-picking/README.md) | On the 10×, all three runs beat Hammer's merit by 12–19 % |
 | [Desensitizing a finished 10× so more built lenses pass](demos/tolerance-desensitize/README.md) | Builds diffraction-limited at every field: 57.50 % to 69.25–74.65 % in four runs |

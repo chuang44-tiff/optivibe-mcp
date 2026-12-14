@@ -106,7 +106,8 @@ kbd{font:11px var(--mono);border:1px solid var(--rule);padding:0 3px;border-radi
 a.rr{color:var(--ink);text-decoration:none}.rr>span{overflow:hidden;text-overflow:ellipsis}.rr.hd{color:var(--dim);border-bottom:1px solid var(--rule);font-weight:600}.rr.hd>span{cursor:pointer}
 a.rr:hover,.rr.cur{background:var(--band)}.rr.cur{outline:1px solid var(--accent);outline-offset:-1px}.gh{color:var(--dim);font-weight:600;margin-top:4px}
 #rootp{width:40ch;max-width:100%}.rl{display:flex;gap:8px;align-items:baseline}#tabs{margin:4px 0}.rl .btn{padding:0 5px}
-#abtabs{margin-left:8px}#abtabs .btn{margin-right:2px}
+#abtabs{margin-left:8px}#abtabs .btn{margin-right:2px}#abtabs .btn:disabled{opacity:.4;cursor:default}#abtabs .abnote{margin-left:6px}
+.grn{color:var(--green)}.yv table{border-collapse:collapse;font-family:var(--mono);font-variant-numeric:tabular-nums;margin:2px 0}.yv td,.yv th{padding:0 8px 0 0;text-align:right;white-space:nowrap}.yv th{color:var(--dim);font-weight:600}.yv tr.clk{cursor:pointer}.yv tr.clk:hover{background:var(--band)}.yv .yt{margin:8px 0 2px;font-weight:600}.yv .ytw{max-width:100%;overflow-x:auto}.yv .sub{display:block;font-size:10px;line-height:12px;color:var(--dim)}.yv svg{display:block}
 #abview img{max-width:100%;display:block}#abview .dim{margin:2px 0}
 pre.reply{white-space:pre-wrap;max-height:28em;overflow:auto;font:12px/1.4 var(--mono)}
 #env table{border-collapse:collapse;font-family:var(--mono);font-variant-numeric:tabular-nums;margin:2px 0}#env td,#env th{padding:0 8px 0 0;text-align:right;white-space:nowrap}#env th{color:var(--dim);font-weight:600}
@@ -173,7 +174,7 @@ section[data-folded]{max-height:none!important;overflow:visible}
     <section id="calls"></section>
     <section id="msgs"></section>
   </div>
-  <section id="keys"><kbd>&larr;</kbd> <kbd>&rarr;</kbd> candidate &nbsp; <kbd>Home</kbd> first &nbsp; <kbd>End</kbd> follow &nbsp; <kbd>Up</kbd> <kbd>Down</kbd> move the selected row &nbsp; <kbd>Esc</kbd> back out &nbsp; <kbd>r</kbd> ranked &nbsp; <kbd>b</kbd> best &nbsp; <kbd>l</kbd> run list (browse) &nbsp; <kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd> or <kbd>Ctrl</kbd>+wheel zoom</section>
+  <section id="keys"><kbd>&larr;</kbd> <kbd>&rarr;</kbd> candidate &nbsp; <kbd>Home</kbd> first &nbsp; <kbd>End</kbd> follow &nbsp; <kbd>Up</kbd> <kbd>Down</kbd> move the selected row &nbsp; <kbd>Esc</kbd> back out &nbsp; <kbd>r</kbd> ranked &nbsp; <kbd>y</kbd> yield &nbsp; <kbd>p</kbd> brief &nbsp; <kbd>b</kbd> best &nbsp; <kbd>l</kbd> run list (browse) &nbsp; <kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd> or <kbd>Ctrl</kbd>+wheel zoom</section>
 </main>
 <script>
 "use strict";
@@ -235,7 +236,7 @@ async function poll(){
 function render(){
   renderStatus();
   if(!S.run) return;
-  block("numbers", [S.now, S.messages[0]], renderNumbers);
+  block("numbers", [S.now, S.messages[0], S.yield || null], renderNumbers);
   block("strip", [S.candidates, sel, S.live && S.live.mtime, rankOpen], renderStrip, Math.floor(nowSec() / 5));
   block("rank", [S.ranked, rankOpen, rankCur, sel], renderRank);
   block("trend", [S.trend, S.candidates.map(c => c.id + c.same_as_prev), sel, S.run.started, innerWidth], renderTrend, Math.floor(nowSec() / 3));
@@ -298,6 +299,13 @@ function renderNumbers(){
   l3.append(part("merit", n.merit ? sci(n.merit.v) : "–", n.merit), el("span", "", "  "));
   if(n.strehl){ const v = n.strehl.v, i = v.indexOf(Math.min(...v)); l3.append(part("Strehl min", f3(v[i]) + " F" + (i + 1), n.strehl)); }
   else l3.append(part("Strehl", "–", null));
+  const gy = latestGauge();
+  if(gy){      // the newest ok gauge read; Quick Yield never feeds this line
+    const tg = S.yield.target, y = gy.yield, s = el("span", ""), colour = tg == null ? "" : y < tg ? " red" : " grn";
+    s.append(el("span", "", "  "), el("span", "dim", "yield "), el("span", "num" + colour, f3(y)), el("span", "dim", " (#" + gy["seq"] + ", gauge)"));
+    if(tg != null) s.append(el("span", "dim", " / target "), el("span", "num" + colour, Number(tg).toFixed(2)));
+    l3.append(s);
+  }
   const bc = n.base_id && cand(n.base_id);
   l3.append(el("span", "dim", "  working from "), el("span", "mono", bc ? tag(bc) : n.base));
   const m = S.messages[0];
@@ -410,7 +418,7 @@ function renderRank(){
 }
 function pinRank(i){ const r = S.ranked[i]; rankOpen = false; select(r.id); }
 function select(id){
-  sel = id; abTab = "layout"; pngView = false; pngErr = null; view = null; rankOpen = false; lensKey = "";
+  sel = id; if(abTab !== "yield" && abTab !== "brief") abTab = "layout"; pngView = false; pngErr = null; view = null; rankOpen = false; lensKey = "";
   pinNotes = id ? {n: S.notes, u: S.now.unanswered} : null;
   ["strip", "rank", "trend", "notes"].forEach(k => delete cache[k]);
   render();
@@ -570,7 +578,7 @@ function drawBox(){
   rc.title = R && R.ok ? "paraxial EFL " + R.ray_check.efl.toFixed(6) + "  entrance pupil " + R.ray_check.epp.toFixed(6) + "\n" + Object.entries(R.glass_used).map(e => e[0] + ": " + e[1]).join("\n") : "";
   if(R && R.ok && R.lost.length) rc.textContent += "  (" + R.lost.join(", ") + ")";
   const lg = clear($("legend"));
-  if(R && R.ok) L.system.fields.values.forEach((f, i) => { const s = el("span", "", "F" + (i + 1) + " " + sig4(f) + "°"); s.style.color = cols[i % 4]; lg.append(s); });
+  if(R && R.ok) (R.field_angles || L.system.fields.values).forEach((f, i) => { const s = el("span", "", "F" + (i + 1) + " " + sig4(f) + "°"); s.style.color = cols[i % 4]; lg.append(s); });
 }
 function zoomAt(f, px, py){
   if(!view) return;
@@ -739,23 +747,61 @@ function reviewOf(c){      // the candidate's own review, else the nearest same-
   }
   return b ? {id: b.id, r: S.reviews[b.id]} : null;
 }
-function tabsKey(){ const c = curCand(); return [S.reviews || null, c && c.id, abTab]; }
+function tabsKey(){ const c = curCand(); return [S.reviews || null, c && c.id, abTab, S.yield || null, sel, L && L.is_trail, (S.run && S.run.brief) || null]; }
+const briefCache = {key: null, text: null};      // the brief text by run root + rev: the 2 s poll never refetches an unchanged brief, and a re-render keeps the scroll of the text it already has
 const TABS = [["layout", "Layout"], ["fan", "Ray fan"], ["fcd", "Field curv/dist"]];
+function latestGauge(){      // the newest ok gauge read with a yield; reads are in log order
+  const rs = (S && S.yield && S.yield.reads) || [];
+  for(let i = rs.length - 1; i >= 0; i--) if(rs[i].kind === "gauge" && rs[i].ok && rs[i].yield != null) return rs[i];
+  return null;
+}
+function latestReview(){      // the review folder with the highest number: {id, dir}
+  let b = null;
+  for(const id of Object.keys(S.reviews || {})) for(const fg of ["fan", "fcd"]){
+    const f = S.reviews[id][fg], n = f ? +((/review_(\d+)/.exec(f.dir) || [0, -1])[1]) : -1;
+    if(f && (!b || n > b.n)) b = {n, id, dir: f.dir};
+  }
+  return b;
+}
 function renderTabs(){
-  const tb = clear($("abtabs")), av = clear($("abview")), c = L ? curCand() : null, rv = c ? reviewOf(c) : null;
+  const tb = clear($("abtabs")), av = clear($("abview")), c = L ? curCand() : null, rv = c ? reviewOf(c) : null, hasY = !!(S && S.yield), br = (S && S.run && S.run.brief) || null, hasB = !!br;
+  const grey = !rv && !!L && !!S.reviews && Object.keys(S.reviews).length > 0;      // the run has a review, this lens has none: keep the strip, grey the figures, say why
   const my = ++abGen;
-  if(!rv || (abTab !== "layout" && !rv.r[abTab])) abTab = "layout";
-  const fig = rv && abTab !== "layout" ? abTab : null;
+  if(abTab === "yield" ? !hasY : abTab === "brief" ? !hasB : (abTab !== "layout" && !(rv && rv.r[abTab]))) abTab = "layout";
+  const yv = abTab === "yield", bv = abTab === "brief", fig = rv && !yv && !bv && abTab !== "layout" ? abTab : null, drawn = yv || bv || !!fig;
   const wasHidden = $("box").hidden;
-  $("box").hidden = !!fig; $("sketchnote").hidden = !!fig; av.hidden = !fig;
-  if(wasHidden && !fig){ view = null; drawBox(); }      // back to the sketch: size it now, a hidden box has no width
-  if(!rv) return;
-  for(const [k, label] of TABS){
-    if(k !== "layout" && !rv.r[k]) continue;
+  $("box").hidden = drawn; $("sketchnote").hidden = drawn; av.hidden = !drawn;
+  if(wasHidden && !drawn){ view = null; drawBox(); }      // back to the sketch: size it now, a hidden box has no width
+  if(!rv && !hasY && !hasB && !grey) return;
+  const tabBtn = (k, label) => {
     const b = el("button", "btn" + (abTab === k ? " on" : ""), label);
     b.onclick = () => { abTab = k; delete cache.abtabs; render(); };
-    tb.append(b);
+    return b;
+  };
+  if(rv){
+    for(const [k, label] of TABS){
+      if(k !== "layout" && !rv.r[k]) continue;
+      tb.append(tabBtn(k, label));
+    }
+  } else {
+    tb.append(tabBtn("layout", "Layout"));
+    if(grey) for(const [k, label] of TABS) if(k !== "layout"){ const g = el("button", "btn", label); g.disabled = true; tb.append(g); }
   }
+  if(hasY) tb.append(tabBtn("yield", "Yield"));
+  if(hasB) tb.append(tabBtn("brief", "Brief"));
+  if(grey){
+    const lt = latestReview(), lc = lt && cand(lt.id), nt = el("span", "dim abnote"), trail = !!L.is_trail;
+    nt.append(document.createTextNode(trail ? "working lens: figures belong to saved lenses; latest: " : "no aberration review of this lens yet; latest: "));
+    if(lc){
+      const a = el("button", "linkbtn", tag(lc).replace(/#0+(\d)/, "#$1"));
+      a.onclick = () => select(lc.id);
+      nt.append(a);
+      if(!trail) nt.append(document.createTextNode(" (" + lt.dir + ")"));
+    }
+    tb.append(nt);
+  }
+  if(yv){ renderYield(av); return; }
+  if(bv){ renderBrief(av, br, my); return; }
   if(!fig) return;
   const one = rv.r[fig], rc = cand(rv.id), tab = abTab, urlOf = name => api("/png?id=" + encodeURIComponent(rv.id) + "&f=" + encodeURIComponent(name));   // every URL names the reviewed id, never the shown one
   av.append(el("div", "dim", one.dir + (rv.id !== c.id && rc ? " of " + tag(rc) + " (same lens)" : "")));
@@ -768,6 +814,85 @@ function renderTabs(){
   const pre = el("pre", "reply", reply ? "" : "no reply file in " + one.dir);
   av.append(pre);
   if(reply) fetch(urlOf(reply), {cache: "no-store"}).then(r => { if(!r.ok) throw new Error(r.status); return r.text(); }).then(t => { if(my === abGen && abTab === tab) pre.textContent = t; }, () => { if(my === abGen && abTab === tab) pre.textContent = "reply not readable yet"; });      // textContent only; a late answer for another candidate or tab changes nothing
+}
+
+/* ---------------- brief tab: the run's PROMPT.md / brief.md, as text */
+function renderBrief(av, br, my){
+  const key = (S.run.root || "") + "|" + br.rev, kb = Math.max(1, Math.round(br.size / 1024));
+  av.append(el("div", "dim", br.name + "  " + (br.size < 1024 ? br.size + " bytes" : kb + " KiB")));
+  const have = briefCache.key === key, pre = el("pre", "reply", have ? briefCache.text : "loading...");
+  av.append(pre);
+  if(have) return;
+  fetch(api("/api/brief"), {cache: "no-store"}).then(r => { if(!r.ok) throw new Error(r.status); return r.text(); })
+    .then(t => { briefCache.key = key; briefCache.text = t; if(my === abGen && abTab === "brief") pre.textContent = t; },
+          () => { if(my === abGen && abTab === "brief") pre.textContent = "brief not readable yet"; });      // textContent only: the brief is data, never markup
+}
+
+/* ---------------- yield tab: the gauge reads against time, the gauge table, the Quick Yield table (not per lens) */
+function renderYield(av){
+  const Y = S.yield, reads = Y.reads || [], G = reads.filter(r => r.kind === "gauge"), Q = reads.filter(r => r.kind === "qy");
+  const tsec = r => { const d = Date.parse(r.ts); return isNaN(d) ? null : d / 1000; };
+  const cc = curCand(), grp = cc ? cc.group : null, candOf = r => r.lens ? cand(r.lens) : null, tagOf = r => { const c = candOf(r); return c ? tag(c) : "?"; };
+  const wrap = el("div", "yv"); av.append(wrap);
+  const W = av.clientWidth || 600, H = 150, padL = 30, padR = 14, top = 8, bot = 16;
+  const t0 = S.run.started || nowSec(), t1 = ended(S.run) ? (S.run.last_call_ts || nowSec()) : nowSec();
+  const X = t => padL + (t - t0) / Math.max(1, t1 - t0) * (W - padL - padR), Ys = v => top + (1 - v) * (H - top - bot);
+  const svg = sv("svg", {width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "Gauge yield over time"});
+  const tx = (x, y, s, anchor, col) => svg.append(sv("text", {x, y, "font-size": 9, "text-anchor": anchor || "end", fill: col || "var(--dim)", "font-family": "var(--mono)"}, s));
+  for(const v of [0, 0.5, 1]){ svg.append(sv("line", {x1: padL, x2: W - padR, y1: Ys(v), y2: Ys(v), stroke: "var(--rule)", "stroke-width": 1})); tx(padL - 4, Ys(v) + 3, v.toFixed(1)); }
+  if(Y.target != null){
+    svg.append(sv("line", {x1: padL, x2: W - padR, y1: Ys(Y.target), y2: Ys(Y.target), stroke: "var(--green)", "stroke-width": 1, "stroke-dasharray": "4 3", "class": "target"}));
+    tx(W - padR, Ys(Y.target) - 2, "target " + Number(Y.target).toFixed(2), "end", "var(--green)");
+  }
+  for(const r of G){
+    const t = tsec(r);
+    if(t == null) continue;
+    if(!r.ok){      // a refused gauge call: an open marker on the floor
+      const o = sv("circle", {cx: X(t), cy: Ys(0), r: 3, fill: "none", stroke: "var(--red)", "stroke-width": 1, "class": "refused"});
+      o.append(sv("title", {}, "refused: " + dash(r.family) + "  #" + r["seq"] + "  " + hms(t)));
+      svg.append(o);
+    } else if(r.yield != null){
+      const c = candOf(r), mine = !!(grp && c && c.group === grp), iv = r.yield_interval;
+      if(iv && iv.lo != null && iv.hi != null) svg.append(sv("line", {x1: X(t), x2: X(t), y1: Ys(iv.hi), y2: Ys(iv.lo), stroke: "var(--accent)", "stroke-width": 1, opacity: mine ? 0.6 : 0.2, "class": "ci"}));      // the 95 % interval, behind the dot
+      const d = sv("circle", {cx: X(t), cy: Ys(r.yield), r: 3, fill: "var(--accent)", stroke: "var(--accent)", "stroke-width": 1, opacity: mine ? 1 : 0.3, "class": mine ? "mine" : "other"});
+      d.append(sv("title", {}, "yield " + f3(r.yield) + "  #" + r["seq"] + "  " + hms(t)));
+      svg.append(d);
+      svg.append(sv("text", {x: X(t), y: Ys(r.yield) - 5, "font-size": 8, "text-anchor": "middle", fill: "var(--dim)", "font-family": "var(--mono)", opacity: mine ? 1 : 0.5, "class": "dotlab"}, tagOf(r)));
+    }
+  }
+  tx(padL, H - 3, hm(t0), "start"); tx(W - padR, H - 3, ended(S.run) ? hm(t1) : "now", "end");
+  if(!G.some(r => r.ok && r.yield != null)) wrap.append(el("div", "dim", "No gauge read yet."));
+  wrap.append(svg);
+  const table = (heads, rows) => {
+    const tb = el("table"), hd = el("tr");
+    heads.forEach(h => hd.append(el("th", "", h))); tb.append(hd);
+    for(const [cells, r] of rows){
+      const tr = el("tr", candOf(r) ? "clk" : ""), c = candOf(r);
+      cells.forEach(x => {      // a cell is a string, or {t, title, sub}: sub is the faint second line (an interval)
+        const td = el("td", "", typeof x === "string" ? x : x.t);
+        if(typeof x !== "string" && x.title) td.title = x.title;
+        if(typeof x !== "string" && x.sub) td.append(el("span", "sub", x.sub));
+        tr.append(td);
+      });
+      if(c) tr.onclick = () => select(c.id);
+      tb.append(tr);
+    }
+    const w = el("div", "ytw"); w.append(tb);      // a wide table scrolls inside its pane instead of painting over the Calls panel
+    return w;
+  };
+  const when = r => { const t = tsec(r); return t == null ? "–" : hms(t); };
+  const status = r => !r.ok ? {t: "refused", sub: dash(r.family), title: dash(r.family)} : r.cut ? "cut in the log" : "ok";
+  const span = (v, iv) => iv && iv.lo != null ? {t: dash(v, f3), sub: f3(iv.lo) + "-" + (iv.hi != null ? f3(iv.hi) : "?"), title: iv.hi == null ? iv.hi_reason || "" : ""} : dash(v, f3);      // an interval with a null upper end reads (lo-?)
+  const nd = Y.n > reads.length ? " (newest " + reads.length + " of " + Y.n + " reads)" : "";
+  wrap.append(el("div", "yt", "Gauge" + nd));
+  wrap.append(table(["when", "lens", "yield", "pass / trials", "at bound", "threshold", "p90", "status"], G.slice().reverse().map(r => [[when(r), tagOf(r), span(r.yield, r.yield_interval),
+    r.n_pass != null && r.n_trials != null ? r.n_pass + " / " + r.n_trials : "–", dash(r.n_at_bound), dash(r.threshold, sig4), span(r.p90, r.p90_interval), status(r)], r])));
+  if(Q.length){
+    wrap.append(el("div", "yt", "Quick Yield: upper bound per field, not comparable with the gauge"));
+    wrap.append(table(["when", "lens", "value \u00b1 se", "field", "threshold", "p50", "p90"], Q.slice().reverse().map(r => [[when(r), tagOf(r),
+      !r.ok ? "refused: " + dash(r.family) : r.cut ? "cut in the log" : r.se != null ? dash(r.value, f3) + " \u00b1 " + f3(r.se) : r.value == null ? dash(r.value, f3) : {t: dash(r.value, f3) + " \u00b1 -", title: r.se_reason || ""},
+      r.field != null ? r.field + (r.uncertain ? "?" : "") : "–", dash(r.threshold, sig4), dash(r.p50, f3), dash(r.p90, f3)], r])));
+  }
 }
 
 /* ---------------- env panel: the newest thermal calls the run logged */
@@ -803,9 +928,9 @@ function envEntry(t, open){
     for(const r of rows){
       const tr = el("tr"), tc = el("td", "", dash(r.t_c));
       if(r.config === 1) tc.append(el("span", "dim", " "), el("span", "dim", "nom"));      // by config, never by temperature: two rows can share one
-      const w = Array.isArray(r.rms_wavefront) ? r.rms_wavefront : [], fi = w.length ? w.indexOf(Math.max(...w)) + 1 : null, rr = Array.isArray(r.rms_wavefront_refocused) ? r.rms_wavefront_refocused : null;
+      const fin = a => (Array.isArray(a) ? a : []).filter(x => typeof x === "number" && isFinite(x)), w = Array.isArray(r.rms_wavefront) ? r.rms_wavefront : [], wf = fin(w), fi = wf.length ? w.indexOf(Math.max(...wf)) + 1 : null, rr = Array.isArray(r.rms_wavefront_refocused) ? r.rms_wavefront_refocused : null;      // a null (a value that was not a number) is no measurement: a dash, never 0
       tr.append(tc, el("td", "", dash(r.focus_shift, f3)), el("td", "", dash(r.efl, f3)), el("td", "", dash(r.worst_rms, f3)), el("td", "", dash(fi)));
-      if(rf) tr.append(el("td", "", rr && rr.length ? f3(Math.max(...rr)) : "–"));
+      if(rf) tr.append(el("td", "", fin(rr).length ? f3(Math.max(...fin(rr))) : "–"));
       tb.append(tr);
     }
     d.append(tb);
@@ -942,10 +1067,10 @@ function renderNotes(){
   if(!nf.list.length) bx.append(el("div", "dim", "No findings or answers recorded on this save."));
   for(const n of nf.list){
     const d = el("div", "note");
-    if(n.answered){ const a = n.answered; d.append(el("span", "dim", "answers " + tag({seq: a["seq"], design: c ? c.design : ""}) + " " + a.direction + " " + (a.key ? "S" + a.key.join("-S") : "") + ": " + n.kind + " "), document.createTextNode("“" + n.reason + "”")); bx.append(d); continue; }
+    if(n.answered){ const a = n.answered; d.append(el("span", "dim", "answers " + tag({seq: a["seq"], design: c ? c.design : ""}) + " " + a.direction + " " + (Array.isArray(a.key) && a.key.length ? "S" + a.key.join("-S") : "") + ": " + n.kind + " "), document.createTextNode("“" + n.reason + "”")); bx.append(d); continue; }
     if(n.free){ d.append(el("span", "dim", "answered in #" + pad(n["seq"], 3) + ": "), document.createTextNode("“" + n.reason + "”")); bx.append(d); continue; }
-    const keys = (n.key || []).filter(x => typeof x === "number");
-    d.append(el("span", "mono", n.direction + " " + (n.key ? "S" + n.key.join("-S") : "") + " "), document.createTextNode("“" + n.note + "”"));
+    const kl = Array.isArray(n.key) ? n.key : [], keys = kl.filter(x => typeof x === "number");
+    d.append(el("span", "mono", n.direction + " " + (kl.length ? "S" + kl.join("-S") : "") + " "), document.createTextNode("“" + n.note + "”"));
     if(keys.length){
       d.onmouseenter = () => { hoverPt = null; setHover(new Set(keys), ""); };
       d.onmouseleave = () => setHover(new Set(), "");
@@ -1106,7 +1231,9 @@ function onKey(e){
     if(n < 0 || n >= L.surfaces.length) { e.preventDefault(); return; }
     pick(new Set([n]), true);
   }
-  else if(k === "Escape"){ if(picked.size) pick(new Set(), false); else select(null); }
+  else if(k === "Escape"){ if(abTab === "yield" || abTab === "brief"){ abTab = "layout"; delete cache.abtabs; render(); } else if(picked.size) pick(new Set(), false); else select(null); }
+  else if(k === "y"){ if(S.yield || abTab === "yield"){ abTab = abTab === "yield" ? "layout" : "yield"; delete cache.abtabs; render(); } }
+  else if(k === "p"){ if((S.run && S.run.brief) || abTab === "brief"){ abTab = abTab === "brief" ? "layout" : "brief"; delete cache.abtabs; render(); } }
   else if(k === "r"){ rankOpen = true; rankCur = 0; delete cache.rank; delete cache.strip; render(); }
   else if(k === "+" || k === "="){ if(home) zoomAt(1.2, home.W / 2, home.H / 2); }
   else if(k === "-"){ if(home) zoomAt(1 / 1.2, home.W / 2, home.H / 2); }

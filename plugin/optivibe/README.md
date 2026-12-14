@@ -1,9 +1,9 @@
 # OptiVibe for Claude Code
 
 Lens design automation for Zemax OpticStudio. The plugin installs the OptiVibe MCP server (typed OpticStudio
-tools), the design skills and the review agents, plus four hooks.
+tools), the design skills and the review agents, plus five hooks.
 
-Version 0.2.7. Licence: Apache-2.0. Source and issues: https://github.com/chuang44-tiff/optivibe-mcp
+Version 0.2.8. Licence: Apache-2.0. Source and issues: https://github.com/chuang44-tiff/optivibe-mcp
 
 ## Install
 
@@ -42,6 +42,7 @@ Agents:
 - `optivibe:colour-reader`
 - `optivibe:glass-search`
 - `optivibe:glass-trial-runner`
+- `optivibe:tolerance-analyst`
 - `optivibe:vision-reviewer`
 
 Hooks:
@@ -49,6 +50,7 @@ Hooks:
 - `glass_clock_hook.py`: a glass-search clock: a wall-clock budget for glass trials.
 - `run_clock_hook.py`: a run clock and review check: notes the time used and left (once OPTIVIBE_RUN_BUDGET_MIN is set), the reviews a saved lens or a promote still needs, and at Stop whether a lens was promoted and read (and the yield, when bounds.json sets a yield target). It runs in note mode by default, so it notes and never blocks.
 - `run_viewer_launch_hook.py`: a live run viewer launcher: starts a local, read-only page when an optimization runs.
+- `tolerance_analyst_guard.py`: a tolerance-analyst guard: refuses the desensitize and monte_carlo modes of the tolerance tool when the tolerance analyst calls it, so the analyst only reads.
 - `session_notice.py`: prints the two notices below at session start.
 
 ## The two notices
@@ -61,7 +63,7 @@ Hooks:
    `uv`):
 
    ```
-   uvx --python 3.11 --from optivibe-mcp==0.2.7 python -m optivibe_reference.build_data --probe
+   uvx --python 3.11 --from optivibe-mcp==0.2.8 python -m optivibe_reference.build_data --probe
    ```
 
    `--probe` is required: it runs the live probes that the operand catalog is built from, and it opens OpticStudio

@@ -29,7 +29,9 @@ candidate you build on: the first one, the end of each walk-in stage, the lens a
 element added or removed, glass changed), and any candidate going to a yield read. Save it with render on, the
 default: `save_candidate(design_name=..., label=...)` writes the layout PNG the vision review reads.
 `render=False` is only for recording a judgment. With no human present you are the steer: do not wait, act on each
-finding or decline it with a measured cost.
+finding or decline it with a measured cost. A form or proportion finding, or 'hard to tolerance: yes', outranks any
+target the brief sets beyond its nominal spec: decline it only on a measurement that the fix misses the nominal spec
+itself, and state that measurement.
 
 | When | Run |
 |---|---|

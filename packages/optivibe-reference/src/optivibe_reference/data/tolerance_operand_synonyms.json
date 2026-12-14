@@ -2,6 +2,8 @@
   "rows": {
     "ISOA": {
       "category": "iso",
+      "authored_citation": "manual:p1274",
+      "authored_description": "Adds a peak-to-valley power term to the target surface, in nanometers (the manual lists no other unit); nominal is 0 and the bounds are symmetric. Do not stack it with TRAD, TCUR or TFRN on the same surface: all four change the surface power, so the effects overlap. For a fringe or radius tolerance use TFRN, TRAD or TCUR, not ISOA.",
       "precondition_class": "tde_native",
       "run_verdict": "bites",
       "synonyms": "iso peak to valley power surface form iso-10110 power term nanometers"
@@ -23,6 +25,30 @@
       "precondition_class": "tde_native",
       "run_verdict": "bites",
       "synonyms": "iso rms irregularity total surface form iso-10110 nanometers figure error"
+    },
+    "MPVT": {
+      "category": "control",
+      "authored_citation": "manual:p1288",
+      "authored_description": "Control row: sets the pivot point for the element tilt and decenter rows that follow it (TEDX, TEDY, TEDR, TETX, TETY, TETZ); without it an element tilts about its front vertex. In a system with mirrors, use pivot choice 0. 'inert' means it adds no sensitivity row; it changes what those rows do.",
+      "precondition_class": "control",
+      "run_verdict": "inert",
+      "synonyms": "pivot point element pivot rotation center vertex"
+    },
+    "SEED": {
+      "category": "control",
+      "authored_citation": "manual:p1292",
+      "authored_description": "Control row, not a perturbation: fixes the random-number seed for the Monte Carlo trials, so a run with the same rows and the same number of trials can be repeated exactly. The seed is the integer in cell 2 (header Seed); 0 asks for a new seed each run. Place it first, above the rows whose draws it should fix. 'inert' means it adds no sensitivity row; it still changes every Monte Carlo draw.",
+      "precondition_class": "control",
+      "run_verdict": "inert",
+      "synonyms": "seed random seed monte carlo repeatable reproducible random number"
+    },
+    "STAT": {
+      "category": "control",
+      "authored_citation": "manual:p1291",
+      "authored_description": "Control row: chooses the statistical distribution for the Monte Carlo draws of the tolerance rows that follow it in the list. Type 0 is normal, 1 uniform, 2 parabolic, 3 user-defined; for the normal type a second value sets how many standard deviations span the tolerance range, at most 10. The ISO rows and TIRR draw from their own distributions and do not follow it. 'inert' means it adds no sensitivity row; it still shapes the Monte Carlo result.",
+      "precondition_class": "control",
+      "run_verdict": "inert",
+      "synonyms": "statistics distribution monte carlo normal gaussian uniform parabolic standard deviations"
     },
     "TABB": {
       "category": "index",
@@ -56,6 +82,36 @@
       "units": "degrees",
       "units_source": "authored"
     },
+    "TCEO": {
+      "category": "coating",
+      "authored_citation": "manual:p1284",
+      "authored_description": "Tolerance on the extinction coefficient (the absorbing, imaginary part of the index) of one layer of the coating on a surface. Inert on an uncoated surface.",
+      "precondition_class": "tde_native",
+      "run_verdict": "inert",
+      "synonyms": "coating layer extinction coefficient absorption imaginary index thin film",
+      "units": "dimensionless",
+      "units_source": "authored"
+    },
+    "TCIO": {
+      "category": "coating",
+      "authored_citation": "manual:p1284",
+      "authored_description": "Tolerance on the refractive index of one layer of the coating on a surface. Inert on an uncoated surface.",
+      "precondition_class": "tde_native",
+      "run_verdict": "inert",
+      "synonyms": "coating layer index thin film layer material",
+      "units": "dimensionless",
+      "units_source": "authored"
+    },
+    "TCMU": {
+      "category": "coating",
+      "authored_citation": "manual:p1284",
+      "authored_description": "Tolerance on the thickness multiplier of one layer of the coating on a surface; the Layer cell picks the layer (what layer 0 means is not yet probed). Inert on an uncoated surface.",
+      "precondition_class": "tde_native",
+      "run_verdict": "inert",
+      "synonyms": "coating multiplier coating layer scale thin film layers stack",
+      "units": "dimensionless",
+      "units_source": "authored"
+    },
     "TCON": {
       "category": "parameter",
       "precondition_class": "tde_native",
@@ -68,7 +124,7 @@
       "category": "parameter",
       "precondition_class": "tde_native",
       "run_verdict": "bites",
-      "synonyms": "curvature surface power inverse radius bend",
+      "synonyms": "curvature inverse radius bend",
       "units": "inverse_lens_units",
       "units_source": "authored"
     },
@@ -140,7 +196,7 @@
       "category": "parameter",
       "precondition_class": "tde_native",
       "run_verdict": "bites",
-      "synonyms": "fringe radius test plate newton rings flat surface long radius power",
+      "synonyms": "fringe radius test plate newton rings flat surface power test plate surface power long radius power",
       "units": "fringes",
       "units_source": "authored"
     },
@@ -176,6 +232,30 @@
       "units": "lens_units",
       "units_source": "authored"
     },
+    "TMCO": {
+      "category": "parameter",
+      "authored_citation": "manual:p1287",
+      "authored_description": "Tolerances one value in the Multi-Configuration Editor (an operand row in a given configuration), in that operand's own units. It only perturbs something on a lens with more than one configuration, and a run analyses only the current configuration: a TMCO aimed at another configuration reads zero, with no error.",
+      "precondition_class": "multi_config",
+      "run_verdict": "needs_precondition",
+      "synonyms": "multi configuration multi-config mce configuration value zoom position editor value"
+    },
+    "TNMA": {
+      "category": "nsc_material",
+      "authored_citation": "manual:p1287",
+      "authored_description": "Tolerance on the material of an object in a non-sequential component: it perturbs the object's index and Abbe number. Needs a non-sequential component in the lens, and in a headless run it can take the session down, so do not add it to an automated run.",
+      "precondition_class": "crash",
+      "run_verdict": "crashes_run",
+      "synonyms": "non-sequential object material nsc glass abbe"
+    },
+    "TNPS": {
+      "category": "nsc_position",
+      "authored_citation": "manual:p1287",
+      "authored_description": "Tolerance on the position or tilt of an object in a non-sequential component. Needs a non-sequential surface in the lens; on a purely sequential lens it fails cleanly.",
+      "precondition_class": "nsc",
+      "run_verdict": "needs_precondition",
+      "synonyms": "non-sequential object nsc object placement location"
+    },
     "TPAR": {
       "category": "parameter",
       "precondition_class": "tde_native",
@@ -186,7 +266,7 @@
       "category": "parameter",
       "precondition_class": "tde_native",
       "run_verdict": "bites",
-      "synonyms": "radius curvature radius of curvature surface power test plate",
+      "synonyms": "radius curvature radius of curvature test plate radius",
       "units": "lens_units",
       "units_source": "authored"
     },
@@ -211,6 +291,16 @@
       "precondition_class": "tde_native",
       "run_verdict": "bites",
       "synonyms": "element roll tir total indicator runout prism roll tilt about y roll surface bonded",
+      "units": "lens_units",
+      "units_source": "authored"
+    },
+    "TSDI": {
+      "category": "aperture",
+      "authored_citation": "manual:p1279",
+      "authored_description": "Tolerance on a surface's semi-diameter (clear-aperture radius), in lens units. Inert unless the criterion or the merit depends on that aperture.",
+      "precondition_class": "tde_native",
+      "run_verdict": "inert",
+      "synonyms": "semi-diameter semi diameter clear aperture aperture size",
       "units": "lens_units",
       "units_source": "authored"
     },

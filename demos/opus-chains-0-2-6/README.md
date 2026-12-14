@@ -52,7 +52,7 @@ This page reports two kinds of number and keeps them apart throughout:
 
 **The bench judge.** It runs a Monte Carlo of 2000 simulated builds. Each build draws manufacturing errors from the
 engine's generic high-precision tolerance preset, with element decenter 0.01 mm and element tilt 0.0167°. The assembler
-then refocuses and pushes one lens group sideways, within a range of ±0.05 mm per axis, and both corrections are
+then refocuses and pushes one lens group sideways, within a range of ±0.05 mm per axis (a square range: up to about 0.071 mm combined), and both corrections are
 optimized for each build (three damped-least-squares cycles). The criterion is the RMS wavefront error at the worst of
 the four fields, over all wavelengths. The four fields are field angles on axis and at 0.5, 0.7 and 1.0 of the field
 radius: 0, 1.432, 2.005 and 2.862° on chain 1 (0, 0.5, 0.7 and 1.0 mm from the axis on the specimen, at 20 mm focal
@@ -60,7 +60,10 @@ length), and 0, 0.716, 1.003 and 1.432° on chain 2 (0, 0.25, 0.35 and 0.5 mm on
 reported is the **share of builds diffraction limited**, together with the mean and the 90th percentile (P90) of the
 as-built RMS.
 
-To choose the push group, the judge probes the most sensitive groups at 200 builds each and keeps the best one. A
+To choose the push group, the judge probes the most sensitive groups at 200 builds each and keeps the one with
+the highest 200-build share. At 200 builds that pick is noisy: with three groups compared, shares within about 10
+points of each other near 25 % (about 8 points near 90 %) are not resolved apart, and the later judges measure only
+the kept group. A
 tolerancing brief then fixes that group for the agent, and later judges of the same chain are forced to the same group.
 
 **Neither correction is hard-limited.** The judge script turns on the tolerance preset's refocus and adds the ±0.05 mm
@@ -68,13 +71,15 @@ push range. The run report lists a ±0.5 mm range on the refocus, but it also wa
 under this optimizer, and the judge script checks only the push axes. So the ±0.5 mm figure is not a limit the judge
 enforces, and this page does not quote it as one. What the builds actually did: refocus moved by at most 0.075 mm in
 any judged lens (0.034 mm or less on chain 2). On the push, the judge counts any build whose push ends at or past
-±0.05 mm. That happened in 1, 0 and 1 builds on the three chain 1 lenses (largest push 0.060 mm) and in none on
-chain 2. Counting those builds as failures changes no share on this page: on both chain 1 lenses it is the same
+±0.05 mm on either axis. That happened in 1, 0 and 1 builds on the three chain 1 lenses (largest push 0.060 mm on one
+axis, past the range) and in none on chain 2. Counting those builds as failures changes no share on this page: on both chain 1 lenses it is the same
 simulated build, and it already failed the threshold (worst-field RMS 0.237 and 0.238 waves).
 
 **Shared draws.** Some judges run every lens with the same random seed (seed 1, read back from the tolerance editor
 after insertion), so that lenses can be compared build by build. Other judges are unseeded, and their figures
-come from different draws. Different draws of the same lens differ by up to 1.25 points on this page (see Limits). For
+come from different draws. Two 2000-build readings of the same lens on different draws have a standard deviation of
+difference of about 1.4 points at a 26-32 % share and about 0.8 points at 93 %; the three repeat readings on this
+page differ by 0.45 to 1.25 points (see Limits). For
 that reason, lenses are compared only within one shared-draws judge, and figures from different judges are never
 subtracted from each other.
 
@@ -104,8 +109,9 @@ lens:
 The glass substitution and tolerancing optimization lenses ran on the same tolerance row set as well as the same seed,
 so their pairing is build for build. The form lens ran with the same seed, the same budget settings and the same push
 group, but its tolerance row set differs from the other two by an unmeasured amount (see Limits), so identical perturbations are not
-shown for it; its two pairings are on the same seed and settings. All three step gains are larger than the
-draw-to-draw difference of 0.45-1.25 points.
+shown for it; its two pairings are on the same seed and settings. All three step gains (6.3 to 14.3
+points) are more than four times the standard deviation of the difference between two readings on different draws
+(about 1.4 points).
 
 ## 4. Chain 1, form: a 60x NA 0.90 apochromat becomes a 10x NA 0.45 long-working-distance objective
 
@@ -149,16 +155,18 @@ last keep reset the coverage, so no slot was re-tried on the final lens.
 The brief fixed the push group, the tolerance budget, the levers and the keep rule. The levers were angle-of-incidence
 ceilings and bounds on thicknesses and air gaps; the glasses, the element count and the merit's existing rows were
 fixed, and image-quality rows could not be added. The agent chose which surfaces to work on, in what order and how
-far. It ran 42 rounds and kept 8 changes after its round 1 reference lens. Each keep was confirmed by a paired reading
-of the in-loop yield estimate, an estimator that simulates 10,000 builds per reading with refocus and the push, using
-the worst field.
+far. It ran 42 rounds and kept 8 changes after its round 1 reference lens. Each keep passed the skill's keep rule
+(a gain, a tie, or a loss of at most 0.3 points) on a paired reading
+of the in-loop yield estimate, an estimator that simulates 10,000 builds per reading through a linear sensitivity
+model, with refocus and the push, using the worst field. Its standard errors, and its call that a change is
+resolved, cover sampling only, not the error of the model.
 
 All numbers below are agent-measured:
 
 | quantity | start | delivered |
 |---|---|---|
 | in-loop yield estimate, worst field | 0.2480 (round 1 lens, the reference) | 0.3195 (running total +0.0715) |
-| last keep, paired | — | +0.0054 ± 0.0010 |
+| last keep, paired | — | +0.0054 ± 0.0010 (sampling standard error of the model draws only; model error not included) |
 | sensitivity tool's RSS estimate | 0.338 | 0.2467 |
 | polychromatic RMS wavefront, 4 fields (waves) | 0.01026 / 0.01239 / 0.01372 / 0.01945 | 0.01124 / 0.01257 / 0.01419 / 0.02313 |
 
@@ -287,10 +295,12 @@ Paired by build against the start lens:
 | 2 | −7.1 points | 14 | 156 |
 | 3 | +0.55 points | 11 | 0 |
 
-Candidate 2 lost 7.1 points, larger than the 1.25-point draw-to-draw spread, so keeping it unconfirmed would have
-cost yield. It was also the candidate the agent's substitute measure had ranked best at the worst field. The other two
-moved by less than that spread: candidate 1 by −0.75 points and candidate 3 by +0.55 points (on the shared draws
-candidate 3 lost no build). So holding back cost at most a small gain, and avoided the one large loss.
+Candidate 2 lost 7.1 points (14 builds gained against 156 lost on the shared draws, a clear loss), so keeping it
+unconfirmed would have cost yield. It was also the candidate the agent's substitute measure had ranked best at the
+worst field. The other two moved little. Judged on their own gained and lost builds (an exact McNemar test),
+candidate 1's −0.75 points leans to a small loss (14 against 29, p about 0.03, not resolved once three candidates
+are allowed for), and candidate 3's +0.55 points is a small gain (11 against 0, p about 0.001). So holding back cost
+a small gain, and avoided the one large loss.
 
 ## 13. The same refusal on chain 1
 
@@ -335,20 +345,29 @@ the readings match.
 
 - **One reported run per step, on the frozen skill set.** There is no repeat, so no run-to-run spread.
 - **One model family.** Opus main agent, Sonnet subagents.
-- **Monte Carlo noise.** The same lens on different draws: glass substitution lens 26.75 % against 26.3 % (0.45
-  points), tolerancing optimization lens 31.95 % against 32.6 % (0.65 points), wafer form lens 92.05 % against 93.3 %
-  (1.25 points). Compare lenses only within one shared-draws judge.
+- **Monte Carlo noise.** Two 2000-build readings of one lens on different draws differ with a standard deviation of
+  about 1.4 points at a 26-32 % share and about 0.8 points at 93 %. The repeat readings here are examples: glass
+  substitution lens 26.75 % against 26.3 % (0.45 points), tolerancing optimization lens 31.95 % against 32.6 %
+  (0.65 points), wafer form lens 92.05 % against 93.3 % (1.25 points). Compare lenses only within one shared-draws
+  judge.
 - **The separate-draws pair (26.75 → 31.95 %) ran on different draws.** It appears only as a second reading and as
-  evidence of the noise size. The step gains come from the shared-draws judge alone.
+  an example of the noise. The step gains come from the shared-draws judge alone.
 - **The form lens's tolerance rows are not identical to the other two.** In the shared-draws judge it ran with the same
   seed, the same budget settings, the same push group and the same number of tolerance rows, but its row-set digest
   differs from the glass substitution and tolerancing optimization lenses (which share one). The cause was not traced,
   so identical perturbations are not claimed for the form lens.
+- **The judge reads four field points: on the axis and along one side of the field** (section 2). Decenter and tilt
+  break the lens's symmetry, so a perturbed build's worst point can lie on the other side of the axis or off to
+  either side of it. On these builds the shares on this page are an upper estimate. Measured afterwards with
+  OpticStudio's own Monte Carlo on this page's chain 1 glass substitution and tolerancing optimization lenses (2000
+  builds each, three optimization cycles as in this page's judge), adding those points to the merit lowered the share
+  by about 16.5 points on both. With ten cycles, on 500 builds, the drops were 13.6 and 16.0 points: three cycles
+  under-converge the larger merit.
 - **Chain 1 ends at 32.6 % against a 90 % target.** The steps improved the share, but under this budget and one push
   the lens is not buildable to that target.
 - **The push group was chosen on the glass substitution lens** (cemented doublet at surfaces 11-13, elements 7-8, at 24.5 %;
   cemented triplet at surfaces 14-17, elements 9-11, at 22.0 %; cemented doublet at surfaces 1-3, elements 1-2, at
-  9.0 %; 200 builds each). It was then forced on
+  9.0 %; 200 builds each; 24.5 % against 22.0 % is a tie at 200 builds). It was then forced on
   the form and tolerancing optimization lenses. The form lens was not probed on other groups, so 18.3 % may understate
   what it could reach with its own best group.
 - **The tolerance budget is the 10x preset, reused unchanged at 266 nm.** The same millimetre and degree errors cost
@@ -356,7 +375,7 @@ the readings match.
   matched reading under that budget, not a build prediction.
 - **Chain 2 tolerancing optimization gained nothing.** The delivered lens is the start lens. The cause is the
   estimator's safety refusal, not a finding that the lens cannot be improved. The best unconfirmed candidate read
-  +0.55 points on shared draws, which is smaller than the draw-to-draw spread, and it was not delivered.
+  +0.55 points on shared draws (11 builds gained, none lost): a small but resolved gain, and it was not delivered.
 - **On chain 1 the in-loop gain starts from the round 1 lens**, because of the same refusal; only the bench judge ties
   the gain to the start lens.
 - **The chain 1 form brief gives heavy guidance.** It has a ten-step design-guidance section covering the order of
@@ -384,5 +403,7 @@ the fix. The estimator now refuses only when the gap is over 5 % and also over 2
 refusal names the sensitivity mode as the way to read the nominal. On the two start lenses of this page it now gives a
 reading: 0.899 on the wafer objective (push at surfaces 6-7) and 0.260 on the 10x tolerancing start lens, that is the glass substitution lens (push at the cemented doublet,
 surfaces 11-13), each
-a share of builds diffraction limited. These were measured with the fix, not in the demo runs, and read a little
-below the bench judge's figures for the same lenses (sections 10 and 3).
+a share of builds diffraction limited. These were measured with the 0.2.6 estimator after the fix, not in the demo
+runs. On the 10x lens the reading is within one standard error of the bench judge's 26.3 % (section 3). On the wafer
+objective it is 2.15 points below the judge's 92.05 % (section 10), about 3.5 judge standard errors: a real low
+reading, not sampling noise.

@@ -441,12 +441,23 @@ def _plane_paths(planes):
 
     if planes is not None:
         return dict(planes)
+    try:
+        # An older reference without the resolver keeps the package paths.
+        fallback = getattr(importlib.import_module("optivibe_reference._paths"),
+                           "reference_data_path", None)
+    except BaseException:                                          # noqa: BLE001
+        fallback = None
     resolved = {}
     for plane, spec in PLANES.items():
         module_name, const_name = spec[0], spec[1]
         try:
             module = importlib.import_module("optivibe_reference." + module_name)
-            resolved[plane] = getattr(module, const_name)
+            path = getattr(module, const_name)
+            # A data file missing from the package folder may live in the reference's
+            # configured data folder; grade the file the dispatcher reads.
+            if fallback is not None and path is not None:
+                path = fallback(path)
+            resolved[plane] = path
         except BaseException:                                      # noqa: BLE001
             resolved[plane] = None
     return resolved

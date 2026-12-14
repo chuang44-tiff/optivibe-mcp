@@ -35,7 +35,7 @@ The probe-grounded rules this module encodes:
   tier classification (the validate side) read the same rows.
 """
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 # --------------------------------------------------------------------------- #
@@ -79,6 +79,9 @@ class TolOperandMeta:
     precondition: Optional[str]
     reason: Optional[str]
     ticket: Optional[str]
+    # A unit that depends on an int cell of the ROW (TRAD: its Code). ``((code, unit), ...)``;
+    # ``units`` stays the Code-0 / static value. Read it only through ``units_for``.
+    units_by_code: Optional[Tuple[Tuple[int, str], ...]] = None
 
 
 # The D10 tier universe — every one of the 62 lands in EXACTLY one (G-ENUM-COVER
@@ -183,8 +186,10 @@ _COMP = "a user compensator — INERT under Paraxial Focus (the default compensa
     "claim a user compensator recovered performance"
 _CB_GAP = "needs a coordinate-break surface; the engine refuses on a plain " \
     "sequential surface ('Surface N must be a Coordinate break'). Supported after " \
-    "the reflective/coordinate-break cycle lands. Use TETX/TEDX (surface tilt/" \
-    "decenter range) meanwhile."
+    "the reflective/coordinate-break cycle lands. Use TETX/TEDX (element tilt/" \
+    "decenter, pivoting at the front vertex; the pivot can change an element's " \
+    "sensitivity by up to about 70x on the measured 10x, so insert a dummy surface at the pivot " \
+    "you mean) meanwhile."
 _NSC_GAP = "requires a non-sequential surface; the engine emits a clean " \
     "'requires surface N to be a Non-Sequential surface!' error on a sequential surface."
 _CRASH_GAP = "refused: authored on a sequential surface this HARD-CRASHES the " \
@@ -192,11 +197,11 @@ _CRASH_GAP = "refused: authored on a sequential surface this HARD-CRASHES the " 
     "run on a sequential system."
 
 
-def _supported(code, family, layout, int_cells, units):
+def _supported(code, family, layout, int_cells, units, units_by_code=None):
     return TolOperandMeta(
         code=code, family=family, cell_layout=layout, int_cells=int_cells,
         has_minmax=True, tier="supported", units=units,
-        precondition=None, reason=None, ticket=None,
+        precondition=None, reason=None, ticket=None, units_by_code=units_by_code,
     )
 
 
@@ -261,12 +266,14 @@ TOL_OPERAND_META: Dict[str, TolOperandMeta] = {
 
     # --- scalar (radius / curvature / fringe / thickness / conic / index / abbe) #
     # TRAD: the Code int cell at col 3 is recorded (the v1 silent-wrong trap — the
-    # author path must not assume a scalar op has only a Surf cell). lens_units (a
-    # radius perturbation is in lens units).
+    # author path must not assume a scalar op has only a Surf cell). The unit follows the row's Code (manual
+    # 7.2.1.1.6, p1278 (printed): Code 0 = lens units, Code 1 = percent of the nominal radius); ``units`` is the Code-0
+    # value and ``units_for(meta, code)`` is the one reader. TCUR: inverse lens units (manual 7.2.1.1.7, p1278).
     "TRAD": _supported("TRAD", "scalar", "surf_code",
-                       _cells((2, "Surf"), (3, "Code")), "lens_units"),
+                       _cells((2, "Surf"), (3, "Code")), "lens_units",
+                       units_by_code=((0, "lens_units"), (1, "percent"))),
     "TCUR": _supported("TCUR", "scalar", "single_surf",
-                       _cells((2, "Surf")), "dimensionless"),
+                       _cells((2, "Surf")), "inverse_lens_units"),
     "TFRN": _supported("TFRN", "scalar", "single_surf",
                        _cells((2, "Surf")), "fringes"),
     "TTHI": _supported("TTHI", "scalar", "single_surf",
@@ -281,10 +288,11 @@ TOL_OPERAND_META: Dict[str, TolOperandMeta] = {
     # --- surface irregularity (single Surf) ------------------------------------ #
     "TIRR": _supported("TIRR", "irregularity", "single_surf",
                        _cells((2, "Surf")), "fringes"),
+    # TIRX/TIRY: twice the sag in lens units at the maximum radial aperture (manual 7.2.1.1.14, p1281 (printed)); TIRR is fringes.
     "TIRX": _supported("TIRX", "irregularity", "single_surf",
-                       _cells((2, "Surf")), "fringes"),
+                       _cells((2, "Surf")), "lens_units"),
     "TIRY": _supported("TIRY", "irregularity", "single_surf",
-                       _cells((2, "Surf")), "fringes"),
+                       _cells((2, "Surf")), "lens_units"),
 
     # --- sag decenter / tilt (single Surf) ------------------------------------- #
     "TSDX": _supported("TSDX", "sag", "single_surf",
@@ -297,7 +305,7 @@ TOL_OPERAND_META: Dict[str, TolOperandMeta] = {
                        _cells((2, "Surf")), "degrees"),
     "TSTY": _supported("TSTY", "sag", "single_surf",
                        _cells((2, "Surf")), "degrees"),
-    # TSDI = sag-decenter, zero-change here (no DOF on a centered surface).
+    # TSDI = semi-diameter tolerance: reads zero here while the SD clips no ray (family key stays "sag"; not a sag decenter).
     "TSDI": _structural("TSDI", "sag", "single_surf",
                         _cells((2, "Surf")), "lens_units"),
 
@@ -335,23 +343,25 @@ TOL_OPERAND_META: Dict[str, TolOperandMeta] = {
                        _cells((2, "Surf1"), (3, "Surf2"), (4, "RollSurf")), "lens_units"),
 
     # --- Zernike / extended irregularity (Surf, Max#, Min#) -------------------- #
+    # TEZI: "the max tolerance value is the exact RMS error of the surface in lens units" (manual TEZI); TEXI is fringes.
     "TEXI": _supported("TEXI", "zernike", "surf_minmax_term",
                        _cells((2, "Surf"), (3, "Max#"), (4, "Min#")), "fringes"),
     "TEZI": _supported("TEZI", "zernike", "surf_minmax_term",
-                       _cells((2, "Surf"), (3, "Max#"), (4, "Min#")), "fringes"),
+                       _cells((2, "Surf"), (3, "Max#"), (4, "Min#")), "lens_units"),
 
     # --- ISO 10110 (Surf, Units[, Statistics]) --------------------------------- #
+    # ISOA-ISOD: the Max value is in nanometers ("Units: 0 = units of nanometers and is currently the only option", manual p1274-1278 (printed)).
     "ISOA": _supported("ISOA", "iso", "iso",
-                       _cells((2, "Surf"), (3, "Units")), "dimensionless"),
+                       _cells((2, "Surf"), (3, "Units")), "nm"),
     "ISOB": _supported("ISOB", "iso", "iso",
                        _cells((2, "Surf"), (3, "Units"), (4, "Statistics")),
-                       "dimensionless"),
+                       "nm"),
     "ISOC": _supported("ISOC", "iso", "iso",
                        _cells((2, "Surf"), (3, "Units"), (4, "Statistics")),
-                       "dimensionless"),
+                       "nm"),
     "ISOD": _supported("ISOD", "iso", "iso",
                        _cells((2, "Surf"), (3, "Units"), (4, "Statistics")),
-                       "dimensionless"),
+                       "nm"),
 
     # --- coating (multiplier / index / extinction) -> structural_zero ---------- #
     "TCMU": _structural("TCMU", "coating", "surf_layr",
@@ -361,19 +371,26 @@ TOL_OPERAND_META: Dict[str, TolOperandMeta] = {
     "TCEO": _structural("TCEO", "coating", "surf_layr",
                         _cells((2, "Surf"), (3, "Layr")), "dimensionless"),
 
-    # --- surface-parameter value / irregular -> structural_zero ---------------- #
-    "TPAR": _structural("TPAR", "parameter", "surf_par",
-                        _cells((2, "Surf"), (3, "Par#")), "dimensionless"),
-    "TPAI": _structural("TPAI", "parameter", "surf_par",
-                        _cells((2, "Surf"), (3, "Par#")), "dimensionless"),
+    # --- surface-parameter value / irregular -> SUPPORTED (O21) -----
+    # Owner, second round: TPAR/TPAI leave the structural_zero tier. p260 O19: a TPAR Par#2 perturbation
+    # moves the Gradient 2 cell additively, so it is a real tolerance on a surface that has the Par# cell
+    # (it still reads zero on a surface that lacks it; the tier no longer says so for every lens).
+    # TPAR (7.2.1.1.19): "Min and max are the changes in whatever units are used by the parameter"; TPAI (7.2.1.1.18):
+    # "measured in the inverse of whatever units are used by the parameter" (manual TPAI p1284, TPAR p1284, both printed,
+    # page numbers as printed in the manual). So the unit follows the toleranced Par# (TPAI: its inverse) and is unproven
+    # here: None, with a served units_unproven note (6b, ruling round 2).
+    "TPAR": _supported("TPAR", "parameter", "surf_par",
+                       _cells((2, "Surf"), (3, "Par#")), None),
+    "TPAI": _supported("TPAI", "parameter", "surf_par",
+                       _cells((2, "Surf"), (3, "Par#")), None),
 
     # --- multi-config value -> SUPPORTED (§2.8 / D5) --------------- #
     # TMCO authors a ±perturbation on a TARGETED MCE cell (Row+Config# select it; col 5
     # Nominal auto-resolves to that cell's value; col 6/7 Min/Max = the ±delta channel,
     # written via write_double_verified). Family ``multi_config``; units are
     # per-the-targeted-MCE-operand (a CRVT TMCO is dimensionless, a THIC TMCO is
-    # lens_units — operand-agnostic, disclosed). The headless run analyzes only the
-    # CURRENT config, so a TMCO whose Config# != current reads a silent zero (the
+    # lens_units — operand-agnostic, disclosed). One configuration is analysed (the
+    # tolerance-settings default; the tool does not set CriterionConfiguration and "All" exists), so a TMCO whose Config# != that one reads a silent zero (the
     # tmco_config_mismatch WARN). TEDV stays tier "control" but is REFUSED before
     # authoring (ChangeType(TEDV) FAILS in the engine: a labeled known_gap).
     "TMCO": _supported("TMCO", "multi_config", "config_row",
@@ -429,6 +446,14 @@ TOL_OPERAND_META: Dict[str, TolOperandMeta] = {
 # A tier whose entry IS authorable + runnable (a ±delta perturbation lands a row).
 _AUTHORABLE_TIERS = frozenset({"supported", "structural_zero"})
 
+# O11 (owner, fourth round): operands whose Min cannot be negative, so one ``delta`` means
+# Min 0 .. Max delta and an explicit negative Min is refused. The manual's own words (catalogue
+# descriptions, tolerance_operand_catalog.json): TSDR "both Min and Max must be greater than or equal to 0"
+# (manual p1280, printed); TEDR the same (p1285). TARR and TRLR say "Min must be greater than or equal to 0" (Max
+# is not constrained; the radial roll is always applied along +Y in sensitivity). TARR/TRLR are in this
+# set by the ticket's own "check TARR/TRLR against p1329", not by a ruling naming them.
+NONNEGATIVE_MIN_OPERANDS = frozenset({"TSDR", "TEDR", "TARR", "TRLR"})
+
 
 def supported_tokens() -> frozenset:
     """The set of tokens the author can author + run as a perturbation (G-VALIDATE-EQ-AUTHOR).
@@ -443,6 +468,46 @@ def supported_tokens() -> frozenset:
         for code, meta in TOL_OPERAND_META.items()
         if meta.tier in _AUTHORABLE_TIERS and meta.has_minmax
     )
+
+
+def units_for(meta: Optional[TolOperandMeta], code: Any = 0) -> Optional[str]:
+    """The unit a row of ``meta`` is in, or None where it is unproven.
+
+    A static operand answers ``meta.units``. An operand whose unit follows a Code cell (TRAD) answers from
+    ``units_by_code``: 0 -> lens_units, 1 -> percent, any other or non-integer Code -> None (unproven, never a guess).
+    ``code`` defaults to 0 because an omitted ``code`` writes the cell's default 0.
+    """
+    if meta is None:
+        return None
+    if meta.units_by_code is None:
+        return meta.units
+    if isinstance(code, bool) or not isinstance(code, int):
+        return None
+    return dict(meta.units_by_code).get(code)
+
+
+# The units every supported/structural operand uses unless the served clause says otherwise.
+_COMMON_UNITS = ("lens_units", "degrees")
+
+
+def units_clause() -> str:
+    """The served description's units sentence, generated from this table so it cannot drift from it.
+
+    Names, per unit, every authorable operand (tier supported / structural_zero) whose unit is not in
+    ``_COMMON_UNITS``, in table order; a unit that follows a Code cell is listed as ``TOKEN Code n``.
+    """
+    groups: Dict[str, List[str]] = {}
+    for token, meta in TOL_OPERAND_META.items():
+        if meta.tier not in ("supported", "structural_zero") or meta.units is None:
+            continue
+        if meta.units_by_code is not None:
+            for c, u in meta.units_by_code:
+                if u not in _COMMON_UNITS:
+                    groups.setdefault(u, []).append(f"{token} Code {c}")
+        elif meta.units not in _COMMON_UNITS and meta.family != "multi_config":
+            groups.setdefault(meta.units, []).append(token)
+    body = "; ".join(f"{u}: {' '.join(toks)}" for u, toks in groups.items())
+    return ("authored_operands[].units is lens_units or degrees except " + body)
 
 
 def meta_for(code: str) -> Optional[TolOperandMeta]:
@@ -519,8 +584,8 @@ _ROLE_ENTRY_KEY = {
 # The roles that are STRUCTURALLY REQUIRED — a missing value is a malformed entry (a
 # range op with no ``surface2`` errors "Illegal surface ranges." at run). The DOF
 # selectors ``code`` / ``param`` are OPTIONAL and default to ``0`` (the captured
-# default: TRAD's ``Code=0`` worked precisely because the engine defaults it; a COMP's
-# ``Code`` / a CPAR's ``Par#`` is supplied by the caller when a specific DOF is meant).
+# default: Code=0 is the documented lens-units (TRAD) / thickness (COMP) setting; a COMP's
+# ``Code`` / a CPAR's ``Par#`` is supplied by the caller when a specific DOF is meant; a curvature or conic COMP must pass code 1 or 2).
 # (§2.8 / D5) ``mce_row``/``mce_config`` are REQUIRED — a TMCO with no
 # Row/Config# targets nothing (the silent-zero-cell discipline; omitting one is a LOUD
 # malformed-entry refusal, the S2b Max#/Min# role-promotion precedent).
@@ -552,8 +617,8 @@ def int_cell_writes(meta: TolOperandMeta, entry: dict) -> List[Tuple[CellSpec, i
       op with no ``surface2``);
     - an ``other`` role (Layr / Units / Object / Row / Adjust / … and the ``code``
       cell on TRAD that the v1 author left at 0) defaults to the entry value if the
-      caller supplied one at a matching key, else ``0`` (the captured default — TRAD's
-      ``Code=0`` worked precisely because the engine defaults it).
+      caller supplied one at a matching key, else ``0`` (the captured default — Code 0 is the documented
+      lens-units (TRAD) / thickness (COMP) setting).
 
     G-INPUT-EXTRACELL (closed at the consumer's validation boundary, not here): the
     consumer rejects an entry that supplies a role the operand does not declare BEFORE
@@ -588,15 +653,15 @@ def int_cell_writes(meta: TolOperandMeta, entry: dict) -> List[Tuple[CellSpec, i
     return writes
 
 
-# The ``other`` int-cell Headers whose captured DEFAULT 0 silently encodes a DIFFERENT
-# tolerance than any sane intent — the blind spots. These cells SELECT
-# WHAT is perturbed (which Zernike-term range; which ISO unit/statistics convention), so a
-# default-0 is not a benign "use the default" — it is a wrong/empty tolerance that runs,
-# parses, and counts as ran while encoding nothing the caller meant:
+# The ``other`` int-cell Headers whose captured DEFAULT 0 cannot be trusted — the FIX-3 /
+# audit-blind spots. These cells SELECT WHAT is perturbed (which Zernike-term range;
+# which ISO unit/statistics convention), so a default-0 is not a benign "use the default".
+# For Max#/Min# it is an empty tolerance that runs, parses, and counts as ran while
+# encoding nothing the caller meant; for ISO it is a choice the tool cannot make for the caller:
 #   - ``Max#`` / ``Min#`` (TEXI/TEZI): the Zernike-term index RANGE; default 0/0 perturbs
 #     ZERO terms (a degenerate extended-irregularity tolerance).
 #   - ``Units`` / ``Statistics`` (ISOA/ISOB/ISOC/ISOD): the ISO-10110 unit + statistics
-#     selector; default 0 is a wrong convention, not "the intended one".
+#     selector; ISO Units 0 = nm is the only valid value, Statistics 0/1 is a modelling choice the caller must make.
 # We have NO probe-grounded entry key to drive them, so an operand exposing one is a
 # labeled ``param_required`` gap (refused loudly), NEVER a silent zero-cell author. Other
 # ``other`` cells (TTHI's ``Adjust``, TCMU's ``Layr``, …) DEFAULT 0 = the intended value
@@ -614,8 +679,8 @@ def param_required_cells(meta: TolOperandMeta) -> Tuple[str, ...]:
 
     Returns the ordered tuple of ``_PARAM_REQUIRED_HEADERS`` cells the operand declares —
     cells whose default 0 SILENTLY encodes a DIFFERENT tolerance than intended (TEXI's
-    ``Max#``/``Min#`` Zernike-term range -> zero terms; ISOB/C/D's ``Units``/``Statistics``
-    selector -> wrong convention). A NON-EMPTY result means the operand is a labeled
+    ``Max#``/``Min#`` Zernike-term range -> zero terms; the ISO ``Units``/``Statistics``
+    selector -> a choice the caller must make, and the tool has no key for it). A NON-EMPTY result means the operand is a labeled
     ``param_required`` gap — refused loudly, NEVER silently authored. The probe-grounded
     rule: drive a meaningful cell or refuse the operand loudly. Benign ``other`` cells
     (Adjust / Layr / …) whose captured default 0 IS the intended value are NOT gated.
@@ -740,6 +805,8 @@ __all__ = [
     "TolOperandMeta",
     "TOL_OPERAND_META",
     "meta_for",
+    "units_for",
+    "units_clause",
     "validate_enum_parity",
     "int_cell_writes",
     "supported_tokens",

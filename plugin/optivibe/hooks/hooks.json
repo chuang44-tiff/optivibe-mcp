@@ -10,7 +10,7 @@
               "--python",
               "3.11",
               "--from",
-              "optivibe-mcp==0.2.7",
+              "optivibe-mcp==0.2.8",
               "python",
               "-c",
               "import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')",
@@ -56,11 +56,31 @@
               "--python",
               "3.11",
               "--from",
-              "optivibe-mcp==0.2.7",
+              "optivibe-mcp==0.2.8",
               "python",
               "-c",
               "import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')",
               "${CLAUDE_PLUGIN_ROOT}/hooks/run_viewer_launch_hook.py"
+            ],
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__plugin_optivibe_optivibe__tolerance",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv",
+            "args": [
+              "run",
+              "--no-project",
+              "--python",
+              "3.11",
+              "python",
+              "-c",
+              "import os,sys,runpy;p=sys.argv[1];sys.argv=sys.argv[1:];os.path.isfile(p) and runpy.run_path(p,run_name='__main__')",
+              "${CLAUDE_PLUGIN_ROOT}/hooks/tolerance_analyst_guard.py"
             ],
             "timeout": 15
           }

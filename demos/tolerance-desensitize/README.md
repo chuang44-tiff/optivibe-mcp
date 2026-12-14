@@ -18,7 +18,8 @@ thicker glass: the thickest element grew from 6.005 mm to as much as 6.49 mm, ag
 
 *Diffraction-limited at every field: polychromatic RMS wavefront at or under 0.0714 waves on axis and at 0.5, 0.7 and
 1.0 of the field, in a simulated build perturbed within the tolerance budget, refocused, and with one group pushed
-sideways by up to 0.05 mm. A build whose push sits at its travel limit counts as a failure.*
+sideways by up to 0.05 mm on each of two axes (a square range, so up to about 0.071 mm combined). A build whose push
+sits at its travel limit counts as a failure.*
 
 ![Cumulative share of simulated builds at or under each worst-field RMS wavefront error, for the start lens and the four agent runs. At the diffraction limit all four run curves sit above the start lens; the legend gives each lens's share of builds passing.](figure-10x.png)
 
@@ -38,7 +39,8 @@ polychromatic RMS wavefront 0.0126, 0.0156, 0.0147 and 0.0283 waves on axis and 
 radius (as fringes), thickness, index, Abbe number, surface irregularity and surface tilt.
 
 **The as-built rule.** Each simulated build is perturbed within the budget and refocused, and the cemented triplet
-G14-17 is pushed sideways by up to 0.05 mm to rescue it. The **yield** is the share of builds at or under 0.0714
+G14-17 is pushed sideways by up to ±0.05 mm per axis (up to about 0.071 mm combined) to rescue it. The **yield** is
+the share of builds at or under 0.0714
 waves at all four fields; a push at its travel limit counts as a failure. The **tail** is the share worse than 0.143
 waves.
 
@@ -71,7 +73,7 @@ The lens already meets its nominal spec. This last finishing step makes more of 
 spending some of the nominal margin.
 
 <p align="center">
-  <img src="flowchart.svg" width="600" alt="The agent's loop: start from the lens, with the push group and the start yield given by the brief; set the thickness, track and nominal ceilings and keep the judge merit apart; find the sensitivity hotspots, ranked by element, group or air gap; change one lever, chosen by cause; optimize and screen the candidate (nominal under the 0.035-wave cap at every field), and if the screen fails revert and try the next lever; review the layout; run a paired per-field yield read of the candidate against its parent, then keep it, mark it not confirmed, or revert; while time and levers are left, go back to the hotspots after a keep and to the next lever otherwise; then stop and report. A separate judge scores the delivered lens outside the loop.">
+  <img src="flowchart.svg" width="600" alt="The agent's loop: start from the lens, with the push group and the start yield given by the brief; set the thickness, track and nominal ceilings and keep the judge merit apart; find the sensitivity hotspots, ranked by element, group or air gap; change one lever, chosen by cause; optimize and screen the candidate (nominal under the 0.035-wave cap at every field), and if the screen fails revert and try the next lever; review the layout; run a per-field yield read of the candidate against its parent, then keep it, mark it not confirmed, or revert; while time and levers are left, go back to the hotspots after a keep and to the next lever otherwise; then stop and report. A separate judge scores the delivered lens outside the loop.">
 </p>
 
 **In short: four moves, repeated.**
@@ -83,7 +85,9 @@ spending some of the nominal margin.
 - **A cheap screen.** It re-reads the nominal at every field, the thicknesses, the track and the sensitivity. A change
   that spends the edge field's margin, or breaks a ceiling, is out before any yield is measured.
 - **A worst-field check.** It simulates 1000 builds per field, twice, for the candidate and for the last kept lens,
-  and compares the two field by field. A build passes only when every field passes, so the worst field decides.
+  and compares the two field by field. Each field is drawn on its own, and the read has refocus only, no push. So its
+  lowest per-field pass rate is only an upper bound on the share of its builds that pass every field at once, and it
+  is not the judge's yield: the check compares steps, not levels.
 
 **One round, from run 1.** The hotspot was the tilt of S13. The agent capped the angle of incidence on S13 at 11.5°.
 The sensitivity RSS fell from 0.1605 to 0.1319, and the check's headline (the lowest per-field pass rate, at
@@ -108,9 +112,10 @@ field 4) went from 0.141 to 0.173: a difference of +0.032 with a standard error 
    the worst field's nominal has not risen to pay for it.
 6. **Look at the layout.** The procedure has a reviewer subagent read the saved candidate's layout drawing before
    each yield read. Its findings are advice; the agent answers each one.
-7. **Confirm with a paired per-field yield read.** The tolerance tool (`mode="quick_yield"`) runs 1000 simulated
-   builds per field, twice, with refocus only, at a 0.0714-wave threshold, on the parent (the last kept lens) and
+7. **Confirm with a candidate-against-parent per-field yield read.** The tolerance tool (`mode="quick_yield"`) runs
+   1000 simulated builds per field, twice, with refocus only, at a 0.0714-wave threshold, on the parent (the last kept lens) and
    then on the candidate. It returns the candidate-minus-parent pass rate at each field with a standard error.
+   The two reads use independent draws, so the comparison is unpaired.
    - **Keep** when the worst field's gain is positive and resolved, no field is resolved worse, and the worst
      field's P90 is not resolved higher.
    - **Not confirmed** is anything else. The agent may screen on from it but does not make it the parent.
@@ -127,7 +132,8 @@ field 4) went from 0.141 to 0.173: a difference of +0.032 with a standard error 
 **The same in all four runs.**
 
 - The top hotspot of the start lens was E12-13, the flint element between S12 and S13 (a 17.0 % share of the
-  sensitivity, RSS 0.1605). Each run's first keep was an 11.5° angle-of-incidence ceiling on S13. Runs 2 and 4 freed
+  squared sensitivity, RSS 0.1605: removing it entirely would cut the RSS by about 9 %). Each run's first keep was an
+  11.5° angle-of-incidence ceiling on S13. Runs 2 and 4 freed
   the thicknesses and gaps in the same round.
 - Later keeps were a tighter S13 ceiling, a ceiling on S10, ceilings on other steep surfaces and thickness moves.
   Floors on thin elements, added after the layout reviewer flagged them, were kept only in run 2; they were rejected
@@ -173,7 +179,10 @@ worst-field RMS wavefront in waves.
 - **Yield.** Every run gained, by 11.75 to 17.15 points, against a standard error of about 1 point per judge. The four
   runs spread over 5.4 points: runs 1 and 3 tie, run 2 is about 2 points higher and run 4 about 3.5 points lower. The
   run-to-run standard deviation is 2.25 points.
-- **Tail and spread.** The tail fell from 2.25 % to 1.05-1.60 %. The P90 fell from 0.0951 to 0.0844-0.0885 waves, and
+- **Tail and spread.** The tail went from 2.25 % (45 of 2000 builds) to 1.05-1.60 % (21 to 32). Taken together, the
+  four runs' drop is about 2.35 standard errors. On its own, only run 1's (45 to 21) is more than 2 standard errors,
+  and the smallest (45 to 32) is not shown by an unpaired test (p about 0.17). The P90 fell from 0.0951 to
+  0.0844-0.0885 waves, and
   the mean and median are lower in every run.
 - **Nominal.** Every field stays far inside 0.0714 waves and under the 0.035 cap; the worst is 0.0317.
 - **Form.** The track is 82.656 to 82.994 mm against the start's 82.993 mm (run 2's is 0.00003 mm longer, the others
@@ -200,12 +209,22 @@ worst-field RMS wavefront in waves.
   - Run 4 stopped at about 85 min, citing the read's standard error at field 4 (about 0.022).
   - Run 3 stopped at about 102 min by its own clock (103.1 min wall). Its report lists some untried hotspots, but not
     every surface it never gave a ceiling.
-- **The in-loop read is refocus-only** and does not see the push. Trials at the push limit rose from 2 of 2000 on the
-  start lens to 5, 14, 10 and 8. The read's headline is not the as-built yield.
+- **The in-loop read is refocus-only** and does not see the push. Trials at the push limit went from 2 of 2000 on
+  the start lens to 5, 14, 10 and 8. By an unpaired test, only run 2's 14 is a clear rise once the four runs are
+  allowed for; counts this small cannot show the others. The read's headline is not the as-built yield.
+- **The judge reads four field points: on the axis and along one side of the field.** They are on axis and at 0.5,
+  0.7 and 1.0 of the field in one direction. Decenter and tilt break the lens's symmetry, so a perturbed build's
+  worst point can lie on the other side of the axis or off to either side of it, where the judge does not look.
+  On these decentred and tilted builds the yields on this page are therefore an upper estimate. How much lower a judge
+  that also reads those points would score this page's lenses is not measured. The gauge shipped in 0.2.8 also scores
+  those points. It was compared with OpticStudio's own Monte Carlo, with the same points added to the merit and 10
+  optimization cycles, on two 10x lenses from the [Opus chains demo](../opus-chains-0-2-6/README.md), not this page's
+  lenses, at 500 builds each. Its yield was 0.6 and 0.9 points lower, inside the sampling error of about 1.7 points.
+  On the four user fields alone it read about 3 points lower.
 - **The read rests on two repeats, and it turned down a lens the judge scored higher.** A candidate that run 4 left unconfirmed
   (field 4 +0.012, standard error 0.022) was judged afterwards at 73.50 %, against 69.25 % for the lens run 4
   delivered: +4.25 points, about 3 standard errors of the difference.
-- **Slow reads.** Each yield read, paired or not, took 271 to 287 s. All of a run's reads together took 57.4, 39.9,
+- **Slow reads.** Each yield read took 271 to 287 s. All of a run's reads together took 57.4, 39.9,
   44.9 and 38.1 % of runs 1-4's run time.
 - **The glasses were locked.**
 - **Not measured.**
@@ -244,7 +263,7 @@ numbers apart from the rest of this page, the earlier runs are called "0.2.2 run
 | trials at the push limit, of 2000 (start 2) | 5, 3, 5 | 5, 14, 10, 8 |
 | run time, of the budget | 77.7, 62.2, 73.8 min, of about 120 | 104.8, 81.8, 103.1, 85.8 min, of about 150 |
 | levers kept (keeps / in-loop checks) | one angle-of-incidence ceiling on S13 plus a working-distance hold, in every run (1/5, 1/5, 1/3) | angle-of-incidence ceilings on several surfaces and thickness and gap moves (4/13, 4/7, 3/10, 2/7) |
-| in-loop check | a 200-trial Monte Carlo with the push; keep at about +10 points over the start lens, tail not higher | a paired per-field yield read, refocus only, of the candidate against the last kept lens |
+| in-loop check | a 200-trial Monte Carlo with the push; keep at about +10 points over the start lens, tail not higher | a per-field yield read (unpaired), refocus only, of the candidate against the last kept lens |
 | push group | picked by the agent (about 24 min per run); G14-17 every time | given by the brief (G14-17) |
 
 **What changed between the two procedures.** The 0.2.2 procedure picked the push group itself, then confirmed each
@@ -259,7 +278,8 @@ several smaller keeps.
 is 4.20 points above the highest 0.2.2 run (65.05 %). The means are 72.35 % and 64.20 %, 8.15 points apart. The
 standard error of each judge is about 1 point (0.97 to 1.08), and the run-to-run standard deviation is 0.75 points for
 0.2.2 and 2.25 points for 0.2.3. The 0.2.3 runs kept 2 to 4 changes each; every 0.2.2 run kept one. The 0.2.3 runs
-also lowered the P90 further. The tail is about the same in both sets.
+also lowered the P90 further. The tail counts (21 to 32 tail builds of 2000 in each delivered lens) are too few to
+tell the two sets apart.
 
 **What this comparison cannot say.**
 
@@ -273,7 +293,9 @@ also lowered the P90 further. The tail is about the same in both sets.
   screens or the extra time.
 - **The 0.2.3 runs paid more.** Their full-field nominal is up to 0.0034 waves worse than the start, against up to
   0.0018 for 0.2.2. Their thickest element grew to as much as 6.49 mm; the 0.2.2 runs left every thickness and the
-  track as they were, apart from holding the working distance at 3.1212 mm. They also have more trials at the push limit (5 to 14, against 3 to 5).
+  track as they were, apart from holding the working distance at 3.1212 mm. Their trials at the push limit are 5 to 14,
+  against 3 to 5: higher taken together (about 2.5 standard errors), though run by run the counts are too small to
+  separate most pairs.
 - **A small bench.** Three runs against four, on one lens and one budget, each delivered lens judged once.
 
 ## Files

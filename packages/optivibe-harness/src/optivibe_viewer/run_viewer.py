@@ -21,7 +21,11 @@ THERMAL_KEEP = ("housing", "units", "nominal_c", "range_c", "rows", "worst", "no
                 "glass_td_reason", "design_untouched", "temperatures_c", "restored", "state_mutated", "recovery",
                 "prescription_changed", "merit_before", "merit_after", "merit_note", "focus_table", "warning",
                 "error_family", "reason", "error")
-GATE = {"png": 5.0, "zmx": 2.0, "trail": 2.0}          # minimum file age in seconds before an open
+YIELD_MAX = 200
+YIELD_MODES = {"gauge": "gauge", "quick_yield": "qy"}
+GATE = {"png": 5.0, "zmx": 2.0, "trail": 2.0, "bounds": 2.0}          # minimum file age in seconds before an open
+BRIEF_NAMES = ("PROMPT.md", "brief.md")             # the only names /api/brief ever opens, first present wins, in the run folder only
+BRIEF_CAP = 512 * 1024
 SUBAGENT_TOOLS = ("Agent", "Task")
 PAST_S = 3600.0                                     # quiet this long = a past run
 ROOTS_FILE = os.path.join(os.path.expanduser("~"), ".optivibe", "viewer-roots.txt")     # the one file the server writes
@@ -140,6 +144,89 @@ def thermal_entry(r, status, family, base):
         return out
     except Exception:                                       # a row the page cannot read is still one entry
         return {"seq": r.get("seq") if isinstance(r, dict) else None, "ts": None, "status": status, "family": family, "base": base, "mode": "?", "readable": False}
+
+
+def num01(v):
+    """v as a float when it is a finite number in [0, 1] (never a bool), else None."""
+    f = finite(v)
+    return f if f is not None and 0 <= f <= 1 else None
+
+
+def whole(v):
+    """v when it is an int that is not a bool and not negative, else None."""
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def interval(iv, point, hi_null_ok=False, unit=True):
+    """{"lo", "hi"[, "hi_reason"]} from a served interval dict, else None. lo and hi are finite numbers (in [0, 1] when unit) with lo <= point <= hi;
+    no point (None) gives None. With hi_null_ok (the p90 interval: null below 36 trials, or with failed trials above the rank) a null hi
+    is kept with the served hi_reason, and lo <= point still holds."""
+    if not isinstance(iv, dict) or finite(point) is None:
+        return None
+    lo, hi = finite(iv.get("lo")), finite(iv.get("hi"))
+    if lo is None or (hi is None and not (hi_null_ok and iv.get("hi") is None)):
+        return None
+    if unit and (not 0 <= lo <= 1 or (hi is not None and not 0 <= hi <= 1)):
+        return None
+    if lo > point or (hi is not None and point > hi):
+        return None
+    out = {"lo": lo, "hi": hi}
+    if hi is None:
+        why = iv.get("hi_reason")
+        out["hi_reason"] = why[:200] if isinstance(why, str) else None
+    return out
+
+
+def yield_mode(r):
+    """"gauge" or "quick_yield" when the call's args name that mode, else None (the cheap string test first: a sensitivity call costs no parse)."""
+    a = r.get("args") or ""
+    if "'mode': 'gauge'" not in a and "'mode': 'quick_yield'" not in a:
+        return None
+    d = lit(a)
+    m = d.get("mode") if isinstance(d, dict) else ("gauge" if "'mode': 'gauge'" in a else "quick_yield")
+    return m if m in YIELD_MODES else None
+
+
+def yield_entry(r, status, family, lens):
+    """One Yield-tab entry from a logged tolerance row of mode gauge or quick_yield. Never raises. lens is the anchor ref the read was taken
+    against (("id", cid) or ("file", name)), or None when no live anchor named a saved lens. Returns None for any other mode.
+    A refused or raised call is {"kind", "seq", "ts", "ok": False, "family"}. An ok call whose return cannot be parsed (the log cut it) is
+    {"kind", "seq", "ts", "ok": True, "cut": True, "lens"}. Every number is None unless it is finite (a yield and a Quick Yield value also lie
+    in [0, 1]); n_pass and n_trials are both ints with n_pass <= n_trials or both None."""
+    try:
+        mode = yield_mode(r)
+        if mode is None:
+            return None
+        kind = YIELD_MODES[mode]
+        out = {"kind": kind, "seq": r.get("seq"), "ts": r.get("ts"), "ok": status == "ok"}
+        if status != "ok":
+            out["family"] = family
+            return out
+        out["lens"] = lens
+        res = lit(r.get("result_repr"))
+        if not isinstance(res, dict):                       # the log cut the return (or it is not a repr): no numbers, and the row says so
+            out["cut"] = True
+            return out
+        y = res.get("yield") if isinstance(res.get("yield"), dict) else {}      # a return that parsed but holds no yield dict gives null fields, not "cut"
+        val = lambda d: (d.get("value") if isinstance(d, dict) else None)
+        if kind == "gauge":
+            n_pass, n_trials = whole(y.get("n_pass")), whole(y.get("n_trials"))
+            if n_pass is None or n_trials is None or n_pass > n_trials:
+                n_pass = n_trials = None
+            out.update(yield_=num01(y.get("yield")), n_pass=n_pass, n_trials=n_trials, n_at_bound=whole(y.get("n_at_bound")),
+                       threshold=finite(y.get("threshold")), p90=finite(y.get("p90")))
+            out["yield"] = out.pop("yield_")
+            out["yield_interval"] = interval(y.get("yield_interval"), out["yield"])
+            out["p90_interval"] = interval(y.get("p90_interval"), out["p90"], hi_null_ok=True, unit=False)
+        else:
+            f = y.get("field")
+            why = y.get("se_reason")
+            out.update(value=num01(y.get("value")), se=finite(y.get("se")), se_reason=why[:200] if isinstance(why, str) else None, threshold=finite(y.get("threshold")),
+                       field=whole(f), uncertain=y.get("selection_uncertain") is True,
+                       p50=finite(val(res.get("p50"))), p90=finite(val(res.get("p90"))))
+        return out
+    except Exception:
+        return {"kind": "gauge", "seq": r.get("seq") if isinstance(r, dict) else None, "ts": None, "ok": False, "family": "unreadable"}
 
 
 def clean(o):
@@ -274,7 +361,10 @@ def strehl_value(pf):
 
 def finite(v):
     """v as a float when it is a finite number (not a bool or the harness's 'nan' string), else None."""
-    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+    try:
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else None
+    except OverflowError:                                   # an int such as 10**400 is no number the page can draw
+        return None
 
 
 class Metrics:
@@ -283,16 +373,24 @@ class Metrics:
         self.trend = {"strehl": [], "merit": [], "breaks": [], "merit_edits": []}
         self.calls, self.n_rows, self.first_ts, self.last_ts = [], 0, None, None
         self.anchor, self.rv, self.cdirs, self.thermal, self.n_thermal = None, {}, set(), [], 0
+        self.yields, self.n_yield = [], 0
 
     def apply(self, r, who="main"):
         tool = r["call"].split("(")[0]
         t = ts_of(r["ts"])
         status, family = classify_call(r)
+        slow = tool == "duration_watchdog" or r.get("intent") == "slow_call"       # the server's slow-call breadcrumb is no tool call: it changes no lens, anchor or snapshot (exact match, not an RO prefix)
         th = thermal_entry(r, status, family, self.base) if tool == "thermal" else None
         if th is not None:
             self.thermal.append(th)
             del self.thermal[:-THERMAL_MAX]
             self.n_thermal += 1
+        if tool == "tolerance":                              # before the refused early return and before the edits bump: the read is taken against the anchor as it stood before the call
+            ye = yield_entry(r, status, family, self.anchor[0] if self.anchor is not None and self.anchor[1] == self.edits else None)
+            if ye is not None:
+                self.yields.append(ye)
+                del self.yields[:-YIELD_MAX]
+                self.n_yield += 1
         res = lit(r.get("result_repr")) if tool in ("optimize", "analyze_strehl", "get_first_order", "save_candidate") and status == "ok" else None
         res = res if isinstance(res, dict) else {}
         self.n_rows += 1
@@ -312,7 +410,7 @@ class Metrics:
             return
         args = lit(r.get("args")) or {}
         stamp = lambda v: {"v": v, "stamp": self.edits, "seq": r["seq"], "ts": r["ts"]}
-        if not tool.startswith(RO) and not (th is not None and th.get("design_untouched") is True):
+        if not tool.startswith(RO) and not slow and not (th is not None and th.get("design_untouched") is True):
             self.edits += 1
             if any(w in tool for w in ("operand", "merit", "constraint")):
                 self.trend["merit_edits"].append(t)
@@ -492,6 +590,7 @@ class Viewer:
         self.metrics, self.man_key, self.man_rows, self.cands, self.live = Metrics(), None, [], [], None
         self.parsed, self.agent_files, self.payloads = {}, {}, {}
         self.windows, self.result, self.agents = [], None, []
+        self.ytarget = None
 
     # -- refresh (all file work; callers hold self.lock). A file that vanishes or is locked mid-poll keeps the last good data.
     def refresh(self):
@@ -677,6 +776,46 @@ class Viewer:
             out[fig] = {"dir": folder, "files": files}
         return out or None
 
+    def _yield_target(self):
+        """bounds.json's yield_target: a number in (0, 1], else None. Read on every state (the bench may write the file mid-run), through read_file
+        under the "bounds" age gate; a file too young or locked keeps the last value, a missing file or anything else is no target."""
+        p = os.path.join(self.root, "bounds.json")
+        try:
+            dstat(p, self._dirs)
+        except OSError:
+            self.ytarget = None
+            return None
+        raw = read_file(p, "bounds")
+        if raw is None:
+            return self.ytarget
+        try:
+            b = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            b = None
+        v = b.get("yield_target") if isinstance(b, dict) else None
+        self.ytarget = float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 1 else None      # the range first: an int such as 10**400 would overflow isfinite (NaN and inf fail the range)
+        return self.ytarget
+
+    def _lens_id(self, ref, dirs):
+        """The candidate id a yield read's anchor ref names, or None: an id ref when that save was measured in this run's folder (_measured_here),
+        a file ref only with one candidates folder (the same rules as _review)."""
+        if not ref:
+            return None
+        for c in self.cands:
+            if ref[0] == "id" and c["id"] == ref[1] and self._measured_here(c, dirs):
+                return c["id"]
+            if ref[0] == "file" and len(dirs) <= 1 and c["filename"].lower() == ref[1]:
+                return c["id"]
+        return None
+
+    def _yield_state(self):
+        m = self.metrics
+        if not m.n_yield:
+            return {}
+        dirs = {os.path.normcase(os.path.normpath(d)) for d in cand_dirs(self.root)}
+        reads = [dict(e, lens=self._lens_id(e.get("lens"), dirs)) if "lens" in e else e for e in m.yields]
+        return {"yield": {"n": m.n_yield, "target": self._yield_target(), "reads": reads}}
+
     def _live(self):
         pool = []
         valid = {c["filename"] for c in self.cands}
@@ -725,22 +864,34 @@ class Viewer:
         return meas + [r for r in rows if not r["measured"]]
 
     def notes(self):
-        finds = [m for m in self.man_rows if m.get("event") == "finding"]
-        judg = [m for m in self.man_rows if m.get("event") == "judgment"]
-        named = {(j["design_name"], f) for j in judg for f in j.get("finding_ids") or []}
+        has = lambda m, *ks: all(m.get(k) is not None for k in ks)             # a row missing a key is skipped, never a KeyError for the whole state
+        finds, judg = [], []                                                    # (row, ...) built once per row: a row that raises on a malformed value is skipped, like a key-less one
+        for m in self.man_rows:
+            try:
+                if m.get("event") == "finding" and has(m, "design_name", "seq", "finding_id"):
+                    hash((m["design_name"], m["finding_id"])), cid(m["design_name"], m["seq"])
+                    finds.append((m, {"direction": m.get("direction"), "key": m.get("key"), "note": m.get("note", "")}))
+                elif m.get("event") == "judgment" and has(m, "design_name", "seq"):
+                    ids = m.get("finding_ids") or []
+                    if not isinstance(ids, list):
+                        raise TypeError("finding_ids is not a list")
+                    hash(tuple(ids)), cid(m["design_name"], m["seq"])
+                    judg.append((m, ids, m.get("reason", "")[:240], m.get("disposition") or "answered"))
+            except Exception:
+                continue
+        named = {(j["design_name"], f) for j, ids, _, _ in judg for f in ids}
         out = {}
-        for f in finds:
-            ans = [{"kind": j.get("disposition") or "answered", "seq": j["seq"], "reason": j.get("reason", "")[:240]}
-                   for j in judg if j["design_name"] == f["design_name"] and f["finding_id"] in (j.get("finding_ids") or [])]
-            out.setdefault(cid(f["design_name"], f["seq"]), []).append({"direction": f.get("direction"), "key": f.get("key"), "note": f.get("note", ""), "answers": ans})
-        for j in judg:
-            ids = j.get("finding_ids") or []
+        for f, base in finds:
+            ans = [{"kind": kind, "seq": j["seq"], "reason": reason}
+                   for j, ids, reason, kind in judg if j["design_name"] == f["design_name"] and f["finding_id"] in ids]
+            out.setdefault(cid(f["design_name"], f["seq"]), []).append(dict(base, answers=ans))
+        for j, ids, reason, kind in judg:
             if not ids:
-                out.setdefault(cid(j["design_name"], j["seq"]), []).append({"free": True, "seq": j["seq"], "reason": j.get("reason", "")[:240]})
-            for f in (f for f in finds if f["design_name"] == j["design_name"] and f["finding_id"] in ids and f["seq"] != j["seq"]):
-                out.setdefault(cid(j["design_name"], j["seq"]), []).append({"answered": {"seq": f["seq"], "direction": f.get("direction"), "key": f.get("key")},
-                                                                            "kind": j.get("disposition") or "answered", "reason": j.get("reason", "")[:240]})
-        return out, sum(1 for f in finds if (f["design_name"], f["finding_id"]) not in named)
+                out.setdefault(cid(j["design_name"], j["seq"]), []).append({"free": True, "seq": j["seq"], "reason": reason})
+            for f, base in (fb for fb in finds if fb[0]["design_name"] == j["design_name"] and fb[0]["finding_id"] in ids and fb[0]["seq"] != j["seq"]):
+                out.setdefault(cid(j["design_name"], j["seq"]), []).append({"answered": {"seq": f["seq"], "direction": base["direction"], "key": base["key"]},
+                                                                            "kind": kind, "reason": reason})
+        return out, sum(1 for f, _ in finds if (f["design_name"], f["finding_id"]) not in named)
 
     def state(self):
         with self.lock:
@@ -779,14 +930,43 @@ class Viewer:
                 "run": {"name": os.path.basename(self.root), "root": self.root, "started": m.first_ts, "last_call_ts": m.last_ts, "transcript_mtime": tmt,
                         "sub_mtime": sub_mt or None, "finished": self.result is not None or os.path.exists(os.path.join(self.root, "result.json")),
                         "wall_s": (self.result or {}).get("wall_s"), "idle_s": self.idle, "design": names[-1] if names else None, "n_designs": len(names),
-                        "candidates_dir": self.zdir, "n_cand_dirs": len(cand_dirs(self.root)), "n_calls": m.n_rows, **self._past(now)},
+                        "candidates_dir": self.zdir, "n_cand_dirs": len(cand_dirs(self.root)), "n_calls": m.n_rows, "brief": self._brief_meta(), **self._past(now)},
                 "now": now_blk, "candidates": [{k: c[k] for k in PAGE_CAND} for c in self.cands], "ranked": ranked, "notes": notes,
                 "live": {k: self.live[k] for k in ("rel", "mtime", "is_trail", "cand")} if self.live else None,
                 "calls": m.calls[::-1], "messages": self.tr.msgs[::-1] if self.tr else [], "transcript": self.tr.tail.path if self.tr else None,
                 "agents": self.agents if sub_dir else None,
                 "trend": dict(m.trend, saved=saved),
                 **({"reviews": rev} if rev else {}),
-                **({"thermal": {"n": m.n_thermal, "calls": m.thermal[::-1]}} if m.n_thermal else {})}
+                **({"thermal": {"n": m.n_thermal, "calls": m.thermal[::-1]}} if m.n_thermal else {}),
+                **self._yield_state()}
+
+    def _brief_meta(self):
+        """{"name", "size", "rev"} of the run's brief (the first of BRIEF_NAMES present in the run folder, nothing else is ever opened), or None.
+        rev = "<st_mtime_ns>-<st_size>" from dstat, as _png_rev does."""
+        if self.root is None:
+            return None
+        for name in BRIEF_NAMES:
+            try:
+                st = dstat(os.path.join(self.root, name), self._dirs)
+            except OSError:
+                continue
+            return {"name": name, "size": st.st_size, "rev": "%d-%d" % (st.st_mtime_ns, st.st_size)}
+        return None
+
+    def brief(self):
+        """(status, bytes|None, name|None): the run's brief, at most BRIEF_CAP bytes (a longer file gets a note). 404 none, 503 not readable now.
+        No age gate: the file is written once, before the run starts."""
+        with self.lock:
+            self.refresh()
+            meta = self._brief_meta()
+            if meta is None:
+                return 404, None, None
+            data = read_file(os.path.join(self.root, meta["name"]), "brief", 0, BRIEF_CAP)
+            if data is None:
+                return 503, None, None
+            if meta["size"] > BRIEF_CAP:
+                data += ("\n\n[truncated: showing the first 512 KiB of %d bytes]" % meta["size"]).encode("utf-8")
+            return 200, data, meta["name"]
 
     def _png_rev(self, ident):
         """Revision token of the PNG of candidate `ident`: "<st_mtime_ns>-<st_size>" from dstat (never a path stat of a file the harness replaces), or None
@@ -827,7 +1007,7 @@ class Viewer:
             bl = self._lens_of(base) if base is not None and not (c and c["same_as_prev"]) else None
             if lens is None or (base is not None and bl is None and not (c and c["same_as_prev"])):
                 return {"empty": True}
-            key = (ident, base["id"] if base else None, self.parsed[base["id"]][0] if base else None)
+            key = (ident, base["id"] if base else None, (self.parsed.get(base["id"]) or (None,))[0] if base else None)
             if key not in self.payloads:
                 self.payloads[key] = lens_model().lens_payload(lens, bl)
             if which == "live" and c is not None:
@@ -1034,9 +1214,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *a):
         pass
 
-    def _send(self, code, body=b"", ctype="application/json"):
+    def _send(self, code, body=b"", ctype="application/json", extra=None):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
+        for k, x in (extra or {}).items():
+            self.send_header(k, x)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -1121,20 +1303,31 @@ class Handler(BaseHTTPRequestHandler):
             # says; http.client and urllib send no Sec-Fetch-Site and no Referer, so a plain HTTP probe of anything but / is no view
         q = parse_qs(u.query)
         br, v = self.server.browser, self.server.viewer
-        if br is not None and u.path in ("/api/state", "/api/lens", "/png") and not (u.path == "/api/state" and "run" not in q):
+        if br is not None and u.path in ("/api/state", "/api/lens", "/png", "/api/brief") and not (u.path == "/api/state" and "run" not in q):
             v = br.viewer((q.get("run") or [""])[0])
             if v is None:
                 return self._json(404, {"error": "unknown run"})
         if u.path == "/api/runs" and br is not None:
             return self._json(200, clean(br.rows()))
         if u.path == "/":
-            with open(os.path.join(HERE, "run_viewer.html"), "rb") as f:
-                return self._send(200, f.read(), "text/html; charset=utf-8")
+            try:
+                with open(os.path.join(HERE, "run_viewer.html"), "rb") as f:
+                    page = f.read()
+            except OSError:
+                return self._send(500, b"run_viewer.html cannot be read", "text/plain; charset=utf-8")
+            return self._send(200, page, "text/html; charset=utf-8")
         if u.path == "/api/state":
             return self._state_json(v.state() if v else {"run": None, "browse": True, "server_now": time.time()})
         if u.path == "/api/lens":
             r = v.lens((q.get("id") or [""])[0])
             return self._json(400, {"error": "unknown id"}) if r is None else self._json(200, r)
+        if u.path == "/api/brief":
+            if v is None:
+                return self._json(404, {"error": "no brief"})
+            code, data, name = v.brief()
+            if data is None:
+                return self._json(code, {"error": "no brief"})
+            return self._send(code, data, "text/plain; charset=utf-8", {"X-Brief-Name": name})
         if u.path == "/png":
             f = (q.get("f") or [None])[0]
             code, data = v.png((q.get("id") or [""])[0], f)

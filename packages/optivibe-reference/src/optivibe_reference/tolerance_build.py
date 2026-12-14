@@ -12,8 +12,10 @@ KEY DIFFERENCES from the merit build (§3):
 
 - It does NOT call ``assert_semantics_invariants`` — the merit ``*GT``/``*LT``/``*VA``
   suffix-sign rules + SUFFIX_COLLISIONS are merit-only and meaningless here. A
-  tolerance bound is a symmetric +/- perturbation window, never a directional
-  boundary, so ``sign_convention`` is ``measurement`` (for the operands that bite a
+  tolerance bound is a perturbation range (Min/Max) around the nominal, never a
+  directional GT/LT boundary. Wizard and delta-built rows are symmetric, but
+  asymmetric bounds are legal (TSDR and TEDR need Min, Max >= 0), so
+  ``sign_convention`` is ``measurement`` (for the operands that bite a
   quantity) or ``None`` (control/inert), and ``sign_convention_source`` is ALWAYS
   None (no suffix/family/overlay provenance exists for tolerance).
 - It carries 3 additive tolerance-safety columns (``category`` /
@@ -66,15 +68,18 @@ TOLERANCE_RAW_DESCRIPTIONS_PATH = os.path.join(
 SCHEMA_VERSION = catalog_build.SCHEMA_VERSION
 
 # --- closed vocabularies (single source of truth here, §3) -----------------
-# The merit closed units set is FROZEN; ``fringes`` is a TOLERANCE-ONLY addition
-# (1 fringe = lambda/2; an irregularity tolerance is quoted in fringes, NOT waves).
+# The merit closed units set is FROZEN; ``fringes`` is a TOLERANCE-ONLY addition (1 fringe = lambda/2).
+# The harness catalog (``_tolerance_catalog.py``) serves each operand's true unit: TCUR in inverse lens units;
+# TRAD by its Code (0 = lens units, 1 = percent); ISO in nm; TIRX/TIRY and TEZI in lens units.
 ALLOWED_TOLERANCE_UNITS = catalog_build.ALLOWED_UNITS + ("fringes",)
 
-# A tolerance bound is a symmetric +/- window, not a directional boundary, so the
-# only sign tokens are ``measurement`` (the op bites a quantity) and None.
+# A tolerance bound is a perturbation range (Min/Max) around the nominal, not a directional
+# boundary: wizard and delta-built rows are symmetric, asymmetric bounds are legal, and TSDR/TEDR
+# need Min, Max >= 0. So the only sign tokens are ``measurement`` (the op bites a quantity) and None.
 ALLOWED_TOLERANCE_SIGN_CONVENTIONS = ("measurement", None)
 
-ALLOWED_PRECONDITION_CLASS = ("tde_native", "cb_required", "nsc", "crash", "control")
+ALLOWED_PRECONDITION_CLASS = ("tde_native", "cb_required", "nsc", "crash", "control",
+                              "multi_config")
 ALLOWED_RUN_VERDICT = ("bites", "inert", "needs_precondition", "crashes_run")
 ALLOWED_TOLERANCE_CATEGORY = (
     "surface",
@@ -88,6 +93,10 @@ ALLOWED_TOLERANCE_CATEGORY = (
     "compensator",
     "control",
     "iso",
+    "coating",
+    "nsc_material",
+    "nsc_position",
+    "aperture",
 )
 
 # The param block on a tolerance row is cols 2..4 (Param1/Param2/Param3); cols 0/1
@@ -98,10 +107,11 @@ _TOL_PARAM_COL_MAX = 4
 
 # --- the harness-families run-verdict SETS (the source of truth, §3/§4) -----
 # These are CODE sets (locally authored) cross-referenced from the
-# harness-sweep tables. They are the authoritative tag source for EVERY row — the
-# build does NOT hand-tag run_verdict per row, it derives it from these sets so the
-# cross-consistency invariant (assert_tolerance_invariants guard 5) holds by
-# construction.
+# harness-sweep tables. They are the authoritative tag source for EVERY row. The
+# synonyms file may repeat a row's precondition_class / run_verdict, and the build
+# prefers that authored value, so agreement is NOT by construction: guard 5 in
+# assert_tolerance_invariants checks every row's pair against ``_verdict_for(code)``
+# and fails the build on any mismatch.
 
 # Need a Coordinate-Break surface in the LDE to bite (element pivot-tilt / mech
 # decenter family). precondition_class='cb_required', run_verdict='needs_precondition'.
@@ -112,7 +122,13 @@ _CRASH = frozenset({"TNPA", "TNMA"})
 # Needs a Non-Sequential surface; errors cleanly (does not crash). 'nsc' /
 # 'needs_precondition'.
 _NSC = frozenset({"TNPS"})
+# Tolerances a Multi-Configuration Editor value: bites only on a lens with more than one
+# configuration (captured biting on a 2-config lens). 'multi_config' / 'needs_precondition'.
+_MULTI_CONFIG = frozenset({"TMCO"})
 # Perturb the criterion directly on a simple sequential lens. 'tde_native' / 'bites'.
+# TPAR/TPAI bite only where the surface has the Par# cell (they read zero on a Standard surface);
+# TPAR is probe-backed (p260 O19: a Par#2 perturbation moves the Gradient 2 n^2 cell additively),
+# TPAI rests on the owner ruling O21, not on its own measurement.
 _BITES = frozenset(
     {
         "TRAD", "TCUR", "TFRN", "TTHI", "TCON", "TIND", "TABB",
@@ -122,18 +138,20 @@ _BITES = frozenset(
         "TEXI", "TEZI",
         "TRLX", "TRLY", "TRLR", "TARX", "TARY", "TARR",
         "ISOA", "ISOB", "ISOC", "ISOD",
+        "TPAR", "TPAI",
     }
 )
 # Authorable but inert on a simple lens (needs the right DOF). 'tde_native' / 'inert'.
 _INERT = frozenset(
-    {"TSDI", "TPAR", "TPAI", "TCMU", "TCIO", "TCEO", "TETZ"}
+    {"TSDI", "TCMU", "TCIO", "TCEO", "TETZ"}
 )
 # Control / compensator / housekeeping operands — no sensitivity row by design.
-# 'control' / 'inert'.
+# 'control' / 'inert'. "inert" is about the SENSITIVITY table only: SEED and STAT still
+# change every Monte Carlo draw, and MPVT changes how the element tilts below it act.
 _CONTROL = frozenset(
     {
         "COMP", "CPAR", "CEDV", "CMCO", "CNPA", "CNPS", "COMM", "MPVT",
-        "SAVE", "SEED", "STAT", "TEDV", "TMCO", "TOFF", "TWAV",
+        "SAVE", "SEED", "STAT", "TEDV", "TOFF", "TWAV",
     }
 )
 
@@ -156,6 +174,8 @@ def _verdict_for(code):
         return "cb_required", "needs_precondition"
     if code in _NSC:
         return "nsc", "needs_precondition"
+    if code in _MULTI_CONFIG:
+        return "multi_config", "needs_precondition"
     if code in _BITES:
         return "tde_native", "bites"
     if code in _INERT:
@@ -282,10 +302,25 @@ def build_tolerance_catalog_json(
         f"{len(set(codes))} unique, {total_members} declared total_members"
     ))
 
-    expected_codes = set(synonyms)
+    # A code with an own-words description does not wait on the manual extract, so it is
+    # not in the expected-verbatim set (else every enriched build would read "partial").
+    expected_codes = {
+        code for code, row in synonyms.items()
+        if catalog_build.PROVENANCE_DESCRIPTION_FIELD not in row
+    }
     per_code, report = catalog_build.merge_enrichment(
         synonyms, local_descriptions, expected_codes
     )
+    # The own-words rows keep their synonyms and safety fields, and still take a verbatim
+    # manual description if this user's extract happens to carry one.
+    for code in set(synonyms) - expected_codes:
+        base = dict(synonyms[code])
+        local = (local_descriptions or {}).get(code)
+        if local is not None and local.get("description"):
+            base["description"] = local["description"]
+            base["citation_handle"] = local["citation_handle"]
+            base["description_source"] = local.get("description_source", "manual_verbatim")
+        per_code[code] = base
 
     cell_layout_section = capture.get("cell_layout", {})
     covered = set(cell_layout_section.get("covered", []))
@@ -323,10 +358,17 @@ def build_tolerance_catalog_json(
             # the code (§2.3 field-disjoint merge).
             description = enrichment.get("description")
             citation_handle = enrichment.get("citation_handle")
+            own_words = enrichment.get(catalog_build.PROVENANCE_DESCRIPTION_FIELD)
             if description is not None:
                 description_source = enrichment.get(
                     "description_source", "manual_verbatim"
                 )
+                description_pending = 0
+            elif own_words:
+                # Our own words, committed and reviewed; no manual page to cite.
+                description = own_words
+                citation_handle = enrichment.get(catalog_build.PROVENANCE_CITATION_FIELD)
+                description_source = "authored"
                 description_pending = 0
             else:
                 description_source = "authored"
@@ -435,7 +477,16 @@ def assert_tolerance_invariants(catalog, inventory_path):
             f"{code}: category {row.get('category')!r} not closed"
         ))
 
-    # Guard 5: cross-consistency as SETS (mis-tag on either side reddens).
+    # Guard 5: every row's (precondition_class, run_verdict) equals the SETS' verdict, so an
+    # authored synonyms value can never override the probe-backed bucket.
+    for row in rows:
+        expected = _verdict_for(row["code"])
+        actual = (row.get("precondition_class"), row.get("run_verdict"))
+        _require(actual == expected, (
+            f"{row['code']}: (precondition_class, run_verdict) {actual} does not match "
+            f"its run-verdict bucket {expected}"
+        ))
+    # ... and as SETS (mis-tag on either side reddens).
     cb_set = {r["code"] for r in rows if r.get("precondition_class") == "cb_required"}
     crash_set = {r["code"] for r in rows if r.get("precondition_class") == "crash"}
     nsc_set = {r["code"] for r in rows if r.get("precondition_class") == "nsc"}

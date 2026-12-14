@@ -32,6 +32,17 @@ A typical session: load or build a starting point → set what's variable → bu
 merit function → preflight → optimize → assess → checkpoint. The discipline that keeps
 this honest:
 
+### Start from what the system is for
+
+The starting form follows from the system's purpose, not from the numbers alone. Before
+you choose or build a form, know what the system is for: the application, what sits
+before and after the lens, where the stop or pupil is, the conjugates, and what wins when
+targets trade (fewest elements, cost, performance). A spectrometer's imaging lens, for
+example, starts from a scan-lens-like form with the stop outside it, not from a
+general-purpose triplet. If the brief does not say what the system is for, ask the user;
+in an unattended run, state the purpose you assume. Users: put it in the brief's System
+purpose section (`demos/BRIEF-TEMPLATE.md`).
+
 ### Optimize discipline
 
 - **Preflight before you run.** Set variables (`set_variable`) and a merit function

@@ -8,20 +8,43 @@ Filled examples from the published demos are at the end.
 
 # Design brief — {one line: from what lens to what lens, and the one property that matters most}
 
-{Two or three sentences: what the lens is for, what makes this task hard, and what "done" means.}
+{Two or three sentences: what makes this task hard and what "done" means. What the system is for goes in the next
+section.}
 
 *Say what is yours to decide (order of work, glass, where to spend margin) instead of prescribing steps. The skills
 carry the method.*
 
-## Starting point (load this first)
+## System purpose
 
-Load this design with `load_design`:
+*Say what the system is for and where the lens sits in it. The agent optimizes what the brief states: given only
+numbers, it tends to start from a general-purpose form, often a triplet-like one, even where a doublet or a form
+built for the job (a scan lens with the stop outside it, say) would do better.*
+
+- **Application:** {what the system does, e.g. the imaging lens of a spectrometer, a laser scan lens, a microscope
+  objective}
+- **Before and after:** {what feeds the lens and what it feeds: a slit, a grating, a fibre, a scan mirror, a sensor,
+  another lens group}
+- **Stop or pupil:** {where it is and who owns it, e.g. "the stop is at the grating, 30 mm before the first surface",
+  "the entrance pupil is on the scan mirror", "the stop is inside the lens, your choice"}
+- **Conjugates:** {object and image at infinity or at a finite distance, with the distances; telecentric on which
+  side, if required}
+- **Priority:** {what wins when targets trade: fewest elements, cost, or performance; e.g. "the fewest elements that
+  meet every target"}
+
+## Starting point
+
+*Give a seed, or say there is none. Keep one of the two paragraphs below.*
+
+**From a seed (load this first).** Load this design with `load_design`:
 
     {path to the seed .zmx}
 
 {One line on what the seed is.} Read back what it actually is (prescription, first-order values, field, waveband,
 element count) and report it as your BEFORE state. If the load fails, say so and stop; do not build a replacement
 from scratch.
+
+**No seed.** There is no starting design. Choose the starting form from the system purpose above, state the form and
+why in one line, build it, and report it as your BEFORE state.
 
 ## Targets (the lens you deliver must meet every one)
 
@@ -32,11 +55,40 @@ leaves open, the agent may grow.*
 - {First-order: focal length / magnification, +/- tolerance}
 - {Aperture: NA or f-number, +/- tolerance, how measured}
 - {Field: type and the field points, in the units the agent must set}
-- {Image quality: the metric, the limit, at EVERY field point; "measure all of them yourself"}
+- {Image quality: see the Performance spec below}
 - {Working distance / back focus: the limit and WHERE it is measured, e.g. at the rim of the last surface, not only
   the vertex}
 - {Packaging: total track <= {N} mm, element count limit, glass centre and edge thickness, air-gap floor}
 - {Form: spherical only / aspheres allowed; glass policy (catalogs, transmission, cemented joins allowed or not)}
+
+## Performance spec
+
+*Write image quality as a spec sheet: one figure for the lens as designed, one for the lens as built, and how hard to
+push. A brief that gives only a limit, such as the diffraction limit, lets the agent stop as soon as the lens passes
+it.*
+
+- **Metric:** {polychromatic Strehl ratio | polychromatic RMS wavefront error (waves)}, at {the field points}, measured
+  {how; "measure every field yourself and name the tool for each value"}. *RMS wavefront suits objectives; Strehl
+  ratio suits most other lenses.*
+- **Nominal (the lens you design):** {>= S | <= W} at EVERY field point
+- **As built (the produced lens):** {>= S | <= W} at each field in at least {Y} of builds, under {the tolerance budget
+  and compensators}. *Set the nominal figure inside this one, so the lens has room to lose to manufacturing.*
+- **Design effort:** {quick | standard | thorough}, as in the table below
+- **How to push:** {e.g. keep only changes that do not make the lens more sensitive; do not trade a stated limit for
+  performance; do not move the stop unless allowed}
+- **Reviews outrank the stretch:** act on a review finding about the lens's form or proportions (too long, a long
+  empty air space, a slab or a wafer element) and on a "hard to tolerance: yes". Decline one only when you have
+  measured that the fix would miss the nominal spec itself; missing the effort's stretch target is not a reason. State
+  that measurement beside the finding.
+
+| effort | aim past the nominal figure | rounds in a row with no gain before you may stop | share of the time budget used before such a stop |
+|---|---|---|---|
+| quick | 0 % | 1 | no minimum |
+| standard | 10 % | 2 | 50 % |
+| thorough | 25 % | 3 | 80 % |
+
+*Quick suits a search across many candidate forms; thorough suits the final lens for a build. The "Second goal"
+section below carries the as-built detail: gate, score, rule, instruments and grade.*
 
 ## {Second goal, if any: as built, thermal, ...}
 
@@ -108,6 +160,6 @@ into one task or another:
 
 | task | brief |
 |---|---|
-| form: rework a 60x apochromat into a 10x long-working-distance objective | `demos/walk-in-10x/brief.md`; the same task on a local model, `demos/local-model-10x/brief-local-model.md` |
+| form: rework a 60x apochromat into a 10x long-working-distance objective | `demos/walk-in-10x/brief.md` |
 | glass substitution: finish a built form by changing glass | `demos/glass-picking/10x/brief-glass-ab.md`, `demos/glass-picking/20x/brief-glass-ab.md` |
 | tolerancing optimization: raise as-built yield with refocus plus one push | `demos/tolerance-desensitize/10x/brief.md` |

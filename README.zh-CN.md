@@ -8,7 +8,7 @@
 ![在运行查看器中回放的一次设计：设计要求、优化过程、子代理审查已保存的镜头、保留的最佳结果，然后是玻璃与公差阶段](doc/run-viewer/run-viewer.gif)
 
 *在运行查看器中回放：智能体把一个 60× 物镜改成 10× / NA 0.45 物镜，子代理审查它保存的每个镜头，最后完成选玻璃并做公差分析。
-[这些运行及其测量方法](demos/opus-chains-0-2-6/README.md)（英文）。*
+更新的演示：[无人值守的智能体端到端设计五个镜头，再评判其实际加工良率](demos/demo-0-2-8/README.md)（英文）。*
 
 | | |
 |---|---|
@@ -17,7 +17,7 @@
 | **选玻璃** | 找出承担色差的元件，并以对照组为基准试换玻璃 |
 | **公差** | 模拟实际加工良率（as-built yield），并有一个技能可降低成品镜头的公差灵敏度 |
 | **运行查看器** | 一个本地网页，跟随智能体的工作实时显示运行过程 |
-| **演示** | 每个演示都附带设计要求和镜头文件，以及一个可重新测量结果的脚本 |
+| **演示** | “演示”表中的每个演示都附带设计要求和镜头文件，以及一个可重新测量结果的脚本 |
 
 **欢迎试用：** 用你自己的镜头试一试，并[告诉我们](#欢迎参与)哪些好用、哪些不好用。
 
@@ -29,7 +29,7 @@
 ```powershell
 claude plugin marketplace add https://github.com/chuang44-tiff/optivibe-mcp
 claude plugin install optivibe@optivibe
-uvx --python 3.11 --from optivibe-mcp==0.2.7 python -m optivibe_reference.build_data --probe
+uvx --python 3.11 --from optivibe-mcp==0.2.8 python -m optivibe_reference.build_data --probe
 ```
 
 第一次启动会下载 Python 3.11 和软件包（约 20 秒，需要联网）；之后启动约一秒。最后一行从你自己的 OpticStudio

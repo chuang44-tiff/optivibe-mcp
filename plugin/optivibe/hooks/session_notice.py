@@ -10,7 +10,7 @@ import sys
 
 CATALOG_NAME = "operand_catalog.json"
 # The build runs in the same uv environment the server reads (a bare `optivibe-build-data` is not on PATH).
-BUILD_CMD = "uvx --python 3.11 --from optivibe-mcp==0.2.7 python -m optivibe_reference.build_data --probe"
+BUILD_CMD = "uvx --python 3.11 --from optivibe-mcp==0.2.8 python -m optivibe_reference.build_data --probe"
 MARKERS = ("optivibe-mcp", "optivibe_harness")
 
 
@@ -41,21 +41,23 @@ def _norm(p):
         return None
 
 
-# A clash: another MCP server for OptiVibe besides the plugin's, in ~/.claude.json (user and this project) or
-# ./.mcp.json, keyed "optivibe" or whose command or args name optivibe-mcp or optivibe_harness.
+# A clash: another MCP server for OptiVibe besides the plugin's, in ~/.claude.json (or $CLAUDE_CONFIG_DIR/.claude.json
+# when set; user and this project) or ./.mcp.json, keyed "optivibe" or naming optivibe-mcp or optivibe_harness.
 def _server_maps(home, cwd):
     """Every mcpServers mapping that applies to this session, as (where, dict)."""
     out = []
-    cj = _load(os.path.join(home, ".claude.json"))
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    cj = _load(os.path.join(cfg if cfg else home, ".claude.json"))
+    name = "$CLAUDE_CONFIG_DIR/.claude.json" if cfg else "~/.claude.json"
     if cj:
         if isinstance(cj.get("mcpServers"), dict):
-            out.append(("~/.claude.json", cj["mcpServers"]))
+            out.append((name, cj["mcpServers"]))
         projects = cj.get("projects")
         here = _norm(cwd)
         if isinstance(projects, dict) and here:
             for key, val in projects.items():
                 if _norm(key) == here and isinstance(val, dict) and isinstance(val.get("mcpServers"), dict):
-                    out.append(("~/.claude.json (this project)", val["mcpServers"]))
+                    out.append((name + " (this project)", val["mcpServers"]))
     pj = _load(os.path.join(cwd, ".mcp.json"))
     if pj and isinstance(pj.get("mcpServers"), dict):
         out.append((".mcp.json", pj["mcpServers"]))

@@ -73,8 +73,6 @@ Measured in OpticStudio 2025 R1:
 - **Not done yet:** tolerancing, MTF and a glass-availability check. Some facing radii are
   nearly equal, so the design is expected to be tolerance-sensitive.
 
-A second Opus run, and a local model on the same task, are on the [local-model page](../local-model-10x/README.md).
-
 ## Check it yourself
 
 This folder has the [brief](brief.md), the agent's [stage log](stage-log.md) and the result,

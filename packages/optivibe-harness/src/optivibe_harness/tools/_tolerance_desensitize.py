@@ -4,7 +4,11 @@ One call = BEFORE (a production S-PF sensitivity run) -> pick the top hotspot's 
 perturbation (TSTX / TSTY / TTHI) -> build a 3-configuration lens (nominal, +delta, -delta) with copies
 of the image-quality merit rows per perturbed config -> one ``Fixed_10_Cycles`` DLS -> TEAR EVERYTHING
 DOWN and PROVE the lens restored (except the Variable values the DLS was asked to move) -> AFTER (a second
-S-PF run on the single-config lens). The judge is the two S-PF runs; the recipe merit is reported with
+S-PF run on the single-config lens). The +-delta configurations sit at the full tolerance endpoints, so the
+copied image-quality rows weight that perturbation about 3-5x above its expected contribution per
+configuration, whether the response is linear or even; for an even response both ends move the criterion the
+same way, so the pair also pushes a one-sided mean shift. The DLS can trade nominal quality for it, and
+``desensitize.nominal_change`` shows that cost. The judge is the two S-PF runs; the recipe merit is reported with
 ``"note": "not the judge"`` and no verdict key exists.
 
 The recipe CHANGES the prescription by design (the Variable cells the DLS moved); the change is DECLARED
@@ -903,27 +907,44 @@ def _build(session, ctx, row):
 # the envelope
 # --------------------------------------------------------------------------- #
 def _before_block(before_env):
+    """Compare BEFORE and AFTER by ``contribution`` (absolute, criterion units), not by ``share``: ``share`` is a
+    VARIANCE share (sum c^2 / total) and falls when other buckets grow even if the hotspot did not improve."""
     rs = (before_env or {}).get("run_summary") or {}
     hs = (before_env or {}).get("hotspots") or []
     top = hs[0] if hs else {}
     return {"nominal": (before_env or {}).get("nominal_criterion"),
             "rss_change": (before_env or {}).get("rss_estimated_change"),
             "rss_estimated_criterion": (before_env or {}).get("rss_estimated_criterion"),
-            "top_hotspot": {"key": top.get("key"), "share": top.get("share")},
+            "top_hotspot": {"key": top.get("key"), "share": top.get("share"),
+                            "contribution": top.get("contribution")},
             "budget_rule_id": rs.get("budget_rule_id"), "budget_digest": rs.get("budget_digest"),
             "topology_digest": rs.get("topology_digest")}
 
 
 def _after_block(after_env, key):
+    """Compare with BEFORE by ``contribution`` (absolute, criterion units), not by ``share``: ``share`` is a
+    VARIANCE share (sum c^2 / total) and falls when other buckets grow even if the hotspot did not improve."""
     rs = after_env.get("run_summary") or {}
-    share = None
+    share = contribution = None
     for h in after_env.get("hotspots") or ():
         if h.get("key") == key:
             share = h.get("share")
+            contribution = h.get("contribution")
     return {"nominal": after_env.get("nominal_criterion"), "rss_change": after_env.get("rss_estimated_change"),
             "rss_estimated_criterion": after_env.get("rss_estimated_criterion"),
-            "share_of_perturbed_hotspot": share, "budget_rule_id": rs.get("budget_rule_id"),
+            "share_of_perturbed_hotspot": share,
+            "contribution_of_perturbed_hotspot": contribution, "budget_rule_id": rs.get("budget_rule_id"),
             "budget_digest": rs.get("budget_digest"), "topology_digest": rs.get("topology_digest")}
+
+
+def _nominal_change(before, after):
+    """after.nominal - before.nominal (criterion units); positive = the trade cost nominal quality. None unless both
+    are finite numbers."""
+    b, a = (before or {}).get("nominal"), (after or {}).get("nominal")
+    for v in (a, b):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            return None
+    return a - b
 
 
 def _desens_block(ctx):
@@ -960,6 +981,7 @@ def _desens_block(ctx):
                                                "note": "perturbed multi-config merit; not the judge"})
     d["before"] = ctx.get("before_block")
     d["after"] = ctx.get("after_block")
+    d["nominal_change"] = _nominal_change(d["before"], d["after"])
     d["tolerancing_opens"] = ctx.get("tolerancing_opens", 0)
     return d
 

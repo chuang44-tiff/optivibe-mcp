@@ -128,12 +128,19 @@ def _toks(lens, key):
     return lens["hdr"].get(key, "").split()
 
 
+_FIELD_TYPES = {"0": "Angle", "1": "Object height", "2": "Paraxial image height", "3": "Real image height"}
+
+
 def system_block(lens):
     h, S = lens["hdr"], lens["surfs"]
     ap = {"label": "Aperture: see file", "value": None, "unit": ""}
     for key, label in (("ENPD", "EPD"), ("FNUM", "F/# (aperture)"), ("OBNA", "Object NA")):
         if key in h:
-            ap = {"label": label, "value": float(_toks(lens, key)[0]), "unit": (_toks(lens, "UNIT") or ["MM"])[0].lower() if key == "ENPD" else ""}
+            try:
+                val = float(_toks(lens, key)[0])
+            except (IndexError, ValueError):
+                val = None
+            ap = {"label": label, "value": val, "unit": (_toks(lens, "UNIT") or ["MM"])[0].lower() if key == "ENPD" else ""}
             break
     ft = _toks(lens, "FTYP") + ["0"] * 4
     nf, nw = int(ft[2]), int(ft[3])
@@ -142,7 +149,8 @@ def system_block(lens):
     wv = [float(w[1]) for w in h.get("WAVM", [])][:nw]
     pw = int(_toks(lens, "PWAV")[0]) if "PWAV" in h else 1
     return {"aperture": ap, "units": (_toks(lens, "UNIT") or ["MM"])[0], "gcat": h.get("GCAT", "").split(),
-            "fields": {"type": "Angle" if ft[0] == "0" else "type " + ft[0], "unit": "deg" if ft[0] == "0" else "",
+            "fields": {"type": _FIELD_TYPES.get(ft[0], "type " + ft[0]),
+                       "unit": "deg" if ft[0] == "0" else (_toks(lens, "UNIT") or ["MM"])[0].lower() if ft[0] in ("2", "3") else "",
                        "values": ys, "count": nf, "short": len(ys) < nf, "x": xs if any(xs) else None},
             "waves": [{"um": w, "primary": i + 1 == pw} for i, w in enumerate(wv)],
             "stop": next((s["n"] for s in S if s["stop"]), None)}
@@ -151,6 +159,23 @@ def system_block(lens):
 # ---------------------------------------------------------------- sketch
 def sag(c, k, y):
     return c * y * y / (1 + math.sqrt(1 - (1 + k) * c * c * y * y))
+
+
+def sag_s(s, y):
+    """Full surface sag at height y: the conic, plus sum(parm[i] * y**(2*i)) for EVENASPH (parm[i] is the r^(2i) term,
+    i = 1..8). A STANDARD surface is exactly sag(c, k, y)."""
+    z = sag(s["c"], s["k"], y)
+    if s["type"] == "EVENASPH":
+        z += sum(v * y ** (2 * i) for i, v in s.get("parm", {}).items())
+    return z
+
+
+def dsag_s(s, y):
+    """d sag_s / dy, analytic. The conic part is c*y / sqrt(1 - (1+k) c^2 y^2)."""
+    d = s["c"] * y / math.sqrt(1 - (1 + s["k"]) * s["c"] ** 2 * y * y)
+    if s["type"] == "EVENASPH":
+        d += sum(2 * i * v * y ** (2 * i - 1) for i, v in s.get("parm", {}).items())
+    return d
 
 
 def _zpos(S):
@@ -186,7 +211,7 @@ def edge_gaps(S):
         a, b = S[i], S[i + 1]
         ya, yb = (a["diam"], b["diam"]) if a["glass"] else (min(a["diam"], b["diam"]),) * 2
         out.append([i, i + 1, "glass" if a["glass"] else "air", a["t"],
-                    z[i + 1] + sag(b["c"], b["k"], yb) - z[i] - sag(a["c"], a["k"], ya)])
+                    z[i + 1] + sag_s(b, yb) - z[i] - sag_s(a, ya)])
     return out
 
 
@@ -198,7 +223,7 @@ def sketch(S):
 
     def face(i):
         s = S[i]
-        return [(z[i] + sag(s["c"], s["k"], s["diam"] * j / 16), s["diam"] * j / 16) for j in range(17)]
+        return [(z[i] + sag_s(s, s["diam"] * j / 16), s["diam"] * j / 16) for j in range(17)]
 
     def line(i):
         f = face(i)
@@ -330,6 +355,24 @@ def paraxial(S, ns):
 
 
 # ---------------------------------------------------------------- real meridional trace
+def _newton_hit(s, y, z, M, Nz, t):
+    """Newton on F(t) = z(t) - sag_s(y(t)) from the conic parameter t; None when it does not converge (1e-12 mm, 30 steps)."""
+    try:
+        for _ in range(30):
+            Y = y + t * M
+            F = z + t * Nz - sag_s(s, Y)
+            if abs(F) < 1e-12:
+                return t
+            dF = Nz - dsag_s(s, Y) * M
+            if dF == 0:
+                return None
+            t -= F / dF
+        Y = y + t * M
+        return t if abs(z + t * Nz - sag_s(s, Y)) < 1e-12 else None
+    except (ValueError, OverflowError, ZeroDivisionError):
+        return None
+
+
 def trace(S, ns, y0, ang, clip=True, upto=None):
     """One ray from the vertex plane of surface 1. Returns (status, at, hits, (Y, M) at the image).
     status ok|miss|TIR|clipped; hits are [z, y] in sketch coordinates; clip=False ignores apertures."""
@@ -338,6 +381,7 @@ def trace(S, ns, y0, ang, clip=True, upto=None):
     for i in range(1, (upto or N - 1) + 1):
         s = S[i]
         c, k = s["c"], s["k"]
+        asp = s["type"] == "EVENASPH"
         if c == 0:
             if Nz == 0:
                 return "miss", s["n"], hits, None
@@ -354,6 +398,10 @@ def trace(S, ns, y0, ang, clip=True, upto=None):
                     return "miss", s["n"], hits, None
                 r = [(-B + math.sqrt(disc)) / (2 * A), (-B - math.sqrt(disc)) / (2 * A)]
                 t = min(r, key=lambda tt: abs(z + tt * Nz))
+        if asp:
+            t = _newton_hit(s, y, z, M, Nz, t)
+            if t is None:
+                return "miss", s["n"], hits, None
         Y, Z = y + t * M, z + t * Nz
         hits.append([zv + Z, Y])
         if clip and i < N - 1 and abs(Y) > s["diam"] * (1 + 1e-6):
@@ -362,7 +410,7 @@ def trace(S, ns, y0, ang, clip=True, upto=None):
             return "ok", s["n"], hits, None
         if i == N - 1:
             return "ok", s["n"], hits, (Y, M)
-        nx, nz = c * Y, c * (1 + k) * Z - 1.0
+        nx, nz = (dsag_s(s, Y), -1.0) if asp else (c * Y, c * (1 + k) * Z - 1.0)
         L = math.hypot(nx, nz)
         nx, nz = nx / L, nz / L
         cosi = nx * M + nz * Nz
@@ -403,6 +451,121 @@ def aim(S, ns, ang, p, epp, enpd, r_stop, st):
     return b if fb is not None and abs(fb) < 1e-9 else None
 
 
+def _real_height_angle(S, ns, h, efl, epp, enpd, r_stop, st):
+    """(angle in rad, None) whose real chief ray lands at image height h; (paraxial angle, reason) if the solve fails.
+    The sign follows atan(h / efl); the solve matches |Y| to |h| on the positive side."""
+    par = math.atan(h / efl)
+    if h == 0:
+        return 0.0, None
+    sgn, target = (1.0 if par >= 0 else -1.0), abs(h)
+
+    def f(a):
+        y0 = aim(S, ns, a, 0, epp, enpd, r_stop, st)
+        if y0 is None:
+            return None
+        status, _, _, end = trace(S, ns, y0, a, clip=False)
+        return None if status != "ok" or end is None else abs(end[0]) - target
+
+    a, b = abs(par), abs(par) * 1.01
+    fa = f(a)
+    if fa is None:
+        return par, "real chief ray lost"
+    if abs(fa) < 1e-9:
+        return par, None
+    fb = f(b)
+    for _ in range(40):
+        if fb is None:
+            return par, "real chief ray lost"
+        if abs(fb) < 1e-9:
+            return sgn * b, None
+        if fb == fa:
+            break
+        a, fa, b = b, fb, b - fb * (b - a) / (fb - fa)
+        fb = f(b)
+    if fb is not None and abs(fb) < 1e-9:
+        return sgn * b, None
+    return par, "real image height solve did not converge"
+
+
+def _paraxial_mag(S, ns, t0):
+    """Paraxial lateral magnification at a finite object distance t0 (negative for a real inverting image): an axial
+    marginal ray from the object point, m = n0 * u0 / (n' * u') by the Lagrange invariant."""
+    N = len(S)
+    nu0 = ns[0]
+    y, nu = t0 * 1.0, nu0
+    for i in range(1, N - 1):
+        nu -= y * S[i]["c"] * (ns[i] - ns[i - 1])
+        if i < N - 2:
+            y += S[i]["t"] * nu / ns[i]
+    return nu0 / nu
+
+
+def _launch(y_obj, ang, t0):
+    """Height on the surface-1 vertex plane of the ray leaving the object point (-t0, y_obj) at angle ang."""
+    return y_obj + t0 * math.tan(ang)
+
+
+def _aim_finite(S, ns, y_obj, p, t0, epp, enpd, r_stop, st):
+    """(launch height on the surface-1 vertex plane, angle) of the ray from the object point (-t0, y_obj) that meets the
+    stop at p * r_stop, or None. Secant on the angle; trial traces do not clip. The launch is y0 = y_obj + t0 * tan(ang)."""
+    def f(a):
+        h = _stop_height(S, ns, _launch(y_obj, a, t0), a, st)
+        return None if h is None else h - p * r_stop
+
+    a = math.atan((p * enpd / 2 - y_obj) / (t0 + epp))
+    b, fa = a + 0.05 / (t0 + epp), f(a)
+    if fa is None:
+        return None
+    if abs(fa) < 1e-9:
+        return _launch(y_obj, a, t0), a
+    fb = f(b)
+    for _ in range(40):
+        if fb is None or fb == fa:
+            return None
+        if abs(fb) < 1e-9:
+            return _launch(y_obj, b, t0), b
+        a, fa, b = b, fb, b - fb * (b - a) / (fb - fa)
+        fb = f(b)
+    return (_launch(y_obj, b, t0), b) if fb is not None and abs(fb) < 1e-9 else None
+
+
+def _real_height_object(S, ns, h, m, t0, epp, enpd, r_stop, st):
+    """(object height, None) whose real chief ray lands at image height h, in the sketch's sign (a positive h lands
+    above the axis, the object point below it for an inverting lens); (paraxial object height, reason) if the solve
+    fails. Matches |Y| to |h| on the side the paraxial object height names."""
+    par = h / m
+    if h == 0:
+        return 0.0, None
+    sgn, target = (1.0 if par >= 0 else -1.0), abs(h)
+
+    def f(y):
+        r = _aim_finite(S, ns, sgn * y, 0, t0, epp, enpd, r_stop, st)
+        if r is None:
+            return None
+        status, _, _, end = trace(S, ns, r[0], r[1], clip=False)
+        return None if status != "ok" or end is None else abs(end[0]) - target
+
+    a, b = abs(par), abs(par) * 1.01
+    fa = f(a)
+    if fa is None:
+        return par, "real chief ray lost"
+    if abs(fa) < 1e-9:
+        return par, None
+    fb = f(b)
+    for _ in range(40):
+        if fb is None:
+            return par, "real chief ray lost"
+        if abs(fb) < 1e-9:
+            return sgn * b, None
+        if fb == fa:
+            break
+        a, fa, b = b, fb, b - fb * (b - a) / (fb - fa)
+        fb = f(b)
+    if fb is not None and abs(fb) < 1e-9:
+        return sgn * b, None
+    return par, "real image height solve did not converge"
+
+
 def rays_for(lens, rows=None):
     S, h = lens["surfs"], lens["hdr"]
     no = lambda why: {"ok": False, "reason": why}  # noqa: E731
@@ -410,15 +573,21 @@ def rays_for(lens, rows=None):
     if not sk["drawable"]:
         return no("sketch not drawable")
     for s in S:
-        if s["type"] != "STANDARD":
-            return no("asphere at S%d" % s["n"])
+        if s["type"] not in ("STANDARD", "EVENASPH"):
+            return no("surface type %s at S%d not supported" % (s["type"], s["n"]))
     ft = (_toks(lens, "FTYP") + ["0"] * 4)
-    if "ENPD" not in h:
-        return no("aperture type not supported")
-    if ft[0] != "0":
-        return no("field type not supported")
-    if not math.isinf(S[0]["t"]):
-        return no("finite object not supported")
+    if "ENPD" in h:
+        ap_key = "ENPD"
+    elif "FNUM" in h:
+        ap_key = "FNUM"
+    else:
+        return no("aperture type %s not supported" % next((k for k in ("OBNA",) if k in h), "(none given)"))
+    t0 = S[0]["t"]
+    finite = not math.isinf(t0)
+    if ft[0] not in (("0", "1", "2", "3") if finite else ("0", "2", "3")):
+        return no("field type %s (%s) not supported" % (ft[0], _FIELD_TYPES.get(ft[0], "unknown")))
+    if finite and not t0 > 0:
+        return no("object distance %g is not positive" % t0)
     if (_toks(lens, "UNIT") or ["MM"])[0].upper() != "MM":
         return no("units %s" % _toks(lens, "UNIT")[0])
     nf = int(ft[2])
@@ -435,24 +604,74 @@ def rays_for(lens, rows=None):
         efl, epp = paraxial(S, ns)
     except ZeroDivisionError:
         return no("no paraxial focus")
-    enpd, st = float(_toks(lens, "ENPD")[0]), sysb["stop"]
-    r_stop = _stop_height(S, ns, enpd / 2, 0.0, st)
+    st = sysb["stop"]
+    ap_from, fnum = "EPD", None
+    if ap_key == "ENPD":
+        enpd = float(_toks(lens, "ENPD")[0])
+    else:
+        try:
+            fnum = float(_toks(lens, "FNUM")[0])
+        except (IndexError, ValueError):
+            return no("aperture F/# not readable")
+        if not (fnum > 0 and math.isfinite(fnum)):
+            return no("aperture F/# %s not usable" % _toks(lens, "FNUM")[0])
+        enpd, ap_from = efl / fnum, "F/#"
+        if not (enpd > 0 and math.isfinite(enpd)):
+            return no("no positive entrance pupil from F/#")
+    if finite:
+        a_m = math.atan((enpd / 2) / (t0 + epp))
+        r_stop = _stop_height(S, ns, _launch(0.0, a_m, t0), a_m, st)
+    else:
+        r_stop = _stop_height(S, ns, enpd / 2, 0.0, st)
     if r_stop is None:
         return no("marginal ray does not reach the stop")
     track = sum(s["t"] for s in S[1:-1])
     out, counts, lost, marg = [], {}, [], None
-    for fi, deg in enumerate(sysb["fields"]["values"]):
-        ang = math.radians(deg)
+    angles, unsolved, y_objs = [], {}, []
+    m = None
+    if finite:
+        m = _paraxial_mag(S, ns, t0)
+        if ft[0] in ("2", "3") and not (m != 0 and math.isfinite(m)):
+            return no("no paraxial magnification at object distance %g" % t0)
+    for fi, v in enumerate(sysb["fields"]["values"]):
+        if finite:
+            if ft[0] == "0":
+                yo = -(t0 + epp) * math.tan(math.radians(v))
+            elif ft[0] == "1":
+                yo = v
+            elif ft[0] == "2":
+                yo = v / m
+            else:
+                yo, why = _real_height_object(S, ns, v, m, t0, epp, enpd, r_stop, st)
+                if why:
+                    unsolved[fi] = why
+            y_objs.append(yo)
+            ch = None if fi in unsolved else _aim_finite(S, ns, yo, 0, t0, epp, enpd, r_stop, st)
+            angles.append(ch[1] if ch else math.atan(-yo / (t0 + epp)))
+        elif ft[0] == "0":
+            angles.append(math.radians(v))
+        elif ft[0] == "2":
+            angles.append(math.atan(v / efl))
+        else:
+            a, why = _real_height_angle(S, ns, v, efl, epp, enpd, r_stop, st)
+            angles.append(a)
+            if why:
+                unsolved[fi] = why
+    for fi, ang in enumerate(angles):
         for p in (-1, -0.5, 0, 0.5, 1):
-            y0 = aim(S, ns, ang, p, epp, enpd, r_stop, st)
+            if finite:
+                la = None if fi in unsolved else _aim_finite(S, ns, y_objs[fi], p, t0, epp, enpd, r_stop, st)
+                y0, ang_r = la if la else (None, ang)
+            else:
+                y0, ang_r = (None if fi in unsolved else aim(S, ns, ang, p, epp, enpd, r_stop, st)), ang
             if y0 is None:
                 status, at, hits, end = "unaimed", None, [], None
             else:
-                status, at, hits, end = trace(S, ns, y0, ang, clip=True)
-                hits = [[-0.1 * track, y0 - 0.1 * track * math.tan(ang)]] + hits
+                status, at, hits, end = trace(S, ns, y0, ang_r, clip=True)
+                hits = [[-0.1 * track, y0 - 0.1 * track * math.tan(ang_r)]] + hits
             counts[status] = counts.get(status, 0) + 1
             if status != "ok":
-                lost.append("%s at S%s" % (status, at) if at else status)
+                lost.append("%s at S%s" % (status, at) if at else status + (" (field %d: %s)" % (fi + 1, unsolved[fi]) if fi in unsolved else ""))
             if fi == 0 and p == 1:
                 marg = end
             out.append({"f": fi, "p": p, "status": status, "at": at, "pts": _round(hits)})
@@ -460,10 +679,20 @@ def rays_for(lens, rows=None):
     for i in range(1, len(S) - 1):
         hs = [abs(r["pts"][i][1]) for r in out if r["status"] == "ok"]
         env.append(max(hs) / S[i]["diam"] if hs and S[i]["diam"] > 0 else None)
-    return {"ok": True, "wave": pw, "rays": out, "counts": counts, "n": len(out), "n_ok": counts.get("ok", 0), "lost": lost,
+    res = {"ok": True, "wave": pw, "rays": out, "counts": counts, "n": len(out), "n_ok": counts.get("ok", 0), "lost": lost,
             "ray_check": {"efl": efl, "epp": epp, "r_stop": r_stop, "stop_diam": S[st]["diam"],
                           "marginal_img_y": marg[0] if marg else None, "marginal_M": marg[1] if marg else None,
                           "envelope": env}, "glass_used": used}
+    res["field_from"] = {"0": "angle", "1": "object height", "2": "paraxial image height", "3": "real image height"}[ft[0]]
+    res["aperture_from"] = ap_from
+    if finite:
+        res["object_distance"] = t0
+        res["object_heights"] = y_objs
+    if finite or ft[0] != "0":
+        res["field_angles"] = [math.degrees(a) for a in angles]
+    if fnum is not None:
+        res["fnum"] = fnum
+    return res
 
 
 # ---------------------------------------------------------------- payload
@@ -483,7 +712,11 @@ def lens_payload(lens, base=None):
     if sk["drawable"]:
         r = sk["rays"] = rays_for(lens)
         lost = ", ".join("%d %s" % (r["lost"].count(w), w) for w in sorted(set(r["lost"]))) if r["ok"] else ""
-        sk["caption"] = ("sketch + rays: %d of %d traced, %.4f um, meridional%s" % (r["n_ok"], r["n"], r["wave"], " (%s)" % lost if lost else "")
+        extra = (", EPD from F/# %g" % r["fnum"] if r.get("aperture_from") == "F/#" else "") + (", fields from %s" % r["field_from"] if r.get("field_from") not in (None, "angle") else "") + (", object at %g mm" % r["object_distance"] if r.get("object_distance") is not None else "") if r["ok"] else ""
+        ea = [s["n"] for s in S if s["type"] == "EVENASPH"]
+        if r["ok"] and ea:
+            extra += ", even asphere at " + ", ".join("S%d" % n for n in ea)
+        sk["caption"] = ("sketch + rays: %d of %d traced, %.4f um, meridional%s%s" % (r["n_ok"], r["n"], r["wave"], extra, " (%s)" % lost if lost else "")
                          if r["ok"] else "sketch, no rays: %s" % r["reason"])
     folded = not sk["drawable"] and sk["reason"] in ("mirror", "negative or infinite thickness")
     surfaces = [{"n": s["n"], "tag": s["tag"], "type": s["type"], "asph": s["asph"], "radius": _radius(s["c"]),

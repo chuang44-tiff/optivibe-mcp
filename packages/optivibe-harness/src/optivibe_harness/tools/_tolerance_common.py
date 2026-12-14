@@ -148,7 +148,7 @@ _UTF16LE_BOM = b"\xff\xfe"
 
 # Default MC trials (TOOL SIGNATURE) + the "unstable below" soft-warning floor.
 _DEFAULT_TRIALS = 20
-_MIN_STABLE_TRIALS = 20
+_MIN_STABLE_TRIALS = 200   # D6 (owner): 200 trials; the default stays 20, so a default run warns
 
 # A NaN/Infinity textual token a malformed engine report could carry; a parser that
 # float()'d these would manufacture a non-finite value into a manufacturability field
@@ -163,31 +163,35 @@ _NONFINITE_TOKENS = ("nan", "inf", "infinity", "-inf", "-infinity", "+inf", "+in
 _RECONCILE_FAMILY = "tolerancing_reconcile"
 
 # The SIXTH (NEW) error family: the headless tolerancing run Succeeded
-# but wrote a 0-byte report (the engine's recent-files/usage cache, keyed to the
-# EXACT original .zmx path, is unreachable from the ZOS-API — probe-frozen).
-# NOT a new exception TYPE; a free-string
+# but wrote a 0-byte report. The measured cause (engine captures 25.1.0) is a
+# BACKSLASH (or mixed separators) in the system file path: a forward-slash SaveAs or
+# LoadFile path gave a full report, a backslash path an empty one. The earlier reading,
+# an engine recent-files/usage cache keyed to the original .zmx path, is RETRACTED. An
+# in-memory forward-slash system is untested. NOT a new exception TYPE; a free-string
 # ``family`` VALUE (like ``tolerancing_reconcile``). Disjoint from
 # ``tolerancing_parse`` by the ``len(report_bytes)==0`` test: an EMPTY report is a
-# non-blessed-system diagnosis (load a saved design with ``load_design``); a NON-empty
-# corrupt/garbage report stays ``tolerancing_parse``.
+# system-file-path diagnosis (save the design, ``load_design`` it, which forward-slashes
+# the path); a NON-empty corrupt/garbage report stays ``tolerancing_parse``.
 _EMPTY_REPORT_FAMILY = "tolerancing_empty_report"
 
 # The actionable recovery message the empty-report envelope carries (names the
 # ``load_design`` recovery tool — the user-directed workflow).
 _EMPTY_REPORT_RECOVERY = (
-    "the headless tolerancing run produced no report for this system (its backing "
-    "file is not a saved design the engine recognizes); load your saved design from "
-    "disk with load_design and run tolerance on that."
+    "the headless tolerancing run produced no report for this system (the cause measured "
+    "so far is a backslash or mixed separators in its system file path, see system_file; "
+    "the usual failing case is an in-memory system checkpointed to a temp path); save the "
+    "design, load it with load_design, and run tolerance on that."
 )
 
 
 def _safe_system_file(system):
     """Read ``system.SystemFile`` (the loaded backing-file path); ``None`` on any throw.
 
-    The blessing discriminator (probe-frozen): the headless tolerancing report writer
-    emits a full report ONLY when ``SystemFile`` is the EXACT path of a blessed on-disk
-    original. A guarded read (the value is surfaced in the empty-report envelope so the
-    caller sees the non-blessed path). NEVER raises (mirrors ``read_report_bytes``).
+    The path the headless tolerancing report writer works from: a backslash (or mixed
+    separators) in ``SystemFile`` gave a 0-byte report in the engine captures, a
+    forward-slash path a full one (O36; the earlier "exact path of a blessed
+    on-disk original" reading is retracted). A guarded read (the value is surfaced in the
+    empty-report envelope so the caller sees the path). NEVER raises (mirrors ``read_report_bytes``).
     """
     try:
         value = system.SystemFile
@@ -242,6 +246,16 @@ _CHECKPOINT_PREFIXES = (
 )
 
 
+#: O36: the warning for a system file path holding a backslash (or mixed separators). Measured on
+#: OpticStudio 25.1.0: a forward-slash SaveAs or LoadFile path gave a full report, a backslash path a 0-byte one.
+_BACKSLASH_PATH_WARNING = (
+    "the system file path contains a backslash (or mixed separators); the headless tolerancing run "
+    "wrote a 0-byte report for such a path in the engine captures, so it will likely "
+    "produce no report; load your saved design with load_design (it forward-slashes the path) and "
+    "tolerance that"
+)
+
+
 def classify_system_file(system_file):
     """Classify a ``SystemFile`` path for tolerancing blessing (§3).
 
@@ -254,6 +268,11 @@ def classify_system_file(system_file):
     - a real on-disk path (anything else) -> ``(True, None)``: a HINT, not a guarantee
       (the post-run empty-report net is definitive — cond F: a byte-identical same-folder
       copy still failed, so pre-run blessing is unpredictable; we WARN, never refuse).
+    - an otherwise-real path whose RAW string holds a backslash (alone or mixed with ``/``)
+      -> ``(False, <warning naming that cause>)``: the measured cause of a
+      0-byte report.
+      It never refuses; the run goes ahead and the post-run net stays the guarantee. A path
+      the checks above already refuse keeps its own warning.
     """
     warn = (
         "this system is not backed by a saved design on disk; the tolerancing run "
@@ -262,6 +281,8 @@ def classify_system_file(system_file):
     )
     if not isinstance(system_file, str) or system_file.strip() == "":
         return False, warn
+    # O36: read the separators from the RAW string, BEFORE the basename step below flattens them.
+    has_backslash = "\\" in system_file
     low = system_file.strip().lower()
     # Match on the BASENAME with EXACT / stem / prefix rules (NOT a substring scan), so a
     # legit saved design (``my_new_lens.zmx``, ``renewable.zmx``, ``optivibe_final.zmx``)
@@ -287,6 +308,8 @@ def classify_system_file(system_file):
     # directory is not evidence of an unsaved design; the real discriminators are the
     # empty / New()-default / checkpoint-prefix tests above. A temp-dir path used to be
     # classed non-blessed here, which false-warned on every workspace under %TEMP%.
+    if has_backslash:
+        return False, _BACKSLASH_PATH_WARNING
     return True, None
 
 # The report header line the engine ALWAYS emits headless (PROBE-2, D13/G-COMP-
@@ -468,9 +491,10 @@ def rel_spread(values):
 def near_identical_warning(n, rel):
     """The spec 3.7a ``trials_near_identical`` warning text (picker and plain door share it). ``rel`` prints ``%.3g``."""
     return (f"trials_near_identical: the {n} trial values differ by only {format(rel, '.3g')} (under 1%); "
-            "suspected fixed offset, not tolerance scatter. In our probes this came from element tilt/decenter "
-            "tolerances (TEDX/TEDY/TETX/TETY) with OPDX, EFFL or MN*/MX* rows in the merit; RWCE-type rows did "
-            "not show it")
+            "suspected fixed offset, not tolerance scatter. In our probes this came from a DMFS row in the "
+            "merit together with element tilt/decenter tolerances (TEDX/TEDY/TETX/TETY); removing DMFS removed the "
+            "offset (measured on two lenses). A merit whose rows cannot respond to the perturbation (for example EFFL to a decenter) shows "
+            "the offset as near-identical trials")
 
 
 @contextmanager
@@ -691,16 +715,30 @@ def parse_lens_units(text):
     return _LENS_UNIT_SHORT.get(word, word)
 
 
+# O7 / O22: the engine prints "<n> Lens cannot be traced, tolerances may be too loose!" in place of the
+# numbers for a Monte-Carlo trial it could not trace (measured: all 24 such lines in the 10 UTF-16 engine reports read;
+# 87 occurrences across the captures). It is a TRIAL result, not an operand error. ``[ \t]`` (never ``\s``) so the pattern cannot cross a line.
+_MC_UNTRACEABLE_PAT = r"[ \t]*\d+[ \t]+Lens cannot be traced, tolerances may be too loose![ \t\r]*"
+_MC_UNTRACEABLE_RE = re.compile("^" + _MC_UNTRACEABLE_PAT + "$")
+# One MC trial row in report order: a numeric row (groups 1 and 2) or an untraceable row (group 1 is None).
+_MC_ROW_RE = re.compile(r"^\s*\d+\s+([0-9.E+\-]+)\s+([0-9.E+\-]+)\s*$|^" + _MC_UNTRACEABLE_PAT + "$", re.M)
+
+
 def _operand_error_lines(text):
     """Capture interleaved engine error lines into ``[{type, line}]`` (D11/G-PARSE-TAB).
 
     The engine interleaves a per-operand precondition error directly into the
     sensitivity stream (probe: ``Surface 2 must be a Coordinate break for TUTX!`` ,
-    ``TNPS requires surface 2 to be a Non-Sequential surface!``). We scan EVERY line for
-    a 4-letter operand TYPE token followed by ``!`` (a refusal) and attribute it to that
-    operand; a generic ``Surface N must be a Coordinate break!`` (no token) is captured
-    with ``type=None`` (unattributed — surfaced LOUD, never swallowed). Returns the list
-    of captured error lines (de-duplicated, order-preserving).
+    ``TNPS requires surface 2 to be a Non-Sequential surface!``). We scan EVERY line that
+    contains ``!`` and one of the anchors ``must be`` / ``requires`` / ``illegal`` / ``cannot``;
+    the operand TYPE token is OPTIONAL: a line with a known operand code is attributed to
+    that operand, and a generic ``Surface N must be a Coordinate break!`` (no token) is
+    captured with ``type=None`` (unattributed — surfaced LOUD, never swallowed). The one
+    exception is the indexed Monte-Carlo trace-failure row ``<n> Lens cannot be traced,
+    tolerances may be too loose!``: that is a trial result, read by ``_parse_monte_carlo``,
+    never an operand error. A line ending in ``.`` rather than ``!`` (for example
+    ``Illegal surface ranges.``) is not captured. Returns the list of captured error
+    lines (de-duplicated, order-preserving).
     """
     import re
 
@@ -711,6 +749,8 @@ def _operand_error_lines(text):
     for raw in text.splitlines():
         line = raw.strip()
         if not line or "!" not in line:
+            continue
+        if _MC_UNTRACEABLE_RE.match(raw):
             continue
         low = line.lower()
         # Heuristic anchors the engine uses for a per-operand precondition refusal.
@@ -778,13 +818,16 @@ def _check_criterion_anchor(text, spec):
 
 
 _COMP_HEADER_RE = re.compile(
-    r"^\s*Compensator:\s*(Thickness|Parameter\s+\d+)\s+(?:on\s+surface\s+)?(\d+)\s*,", re.M)
+    r"^\s*Compensator:\s*(Thickness|Curvature|Conic|Parameter\s+\d+)\s+(?:on\s+surface\s+)?(\d+)\s*,", re.M)
+# EVERY line that opens ``Compensator:`` (O12): each one must match ``_COMP_HEADER_RE`` or the report is refused.
+_COMP_LINE_RE = re.compile(r"^\s*Compensator:[^\r\n]*", re.M)
 
 
 def _comp_label(kind, num):
     """The one spelling a compensator is joined by, header and statistics alike (S2b).
 
-    ``Thickness  17`` -> ``"Thickness 17"`` (the S2a spelling, unchanged); a CPAR compensator
+    ``Thickness  17`` -> ``"Thickness 17"`` (the S2a spelling, unchanged); ``Curvature   2`` ->
+    ``"Curvature 2"`` and ``Conic   2`` -> ``"Conic 2"`` (O12); a CPAR compensator
     ``Parameter   3 on surface   3`` / ``Parameter 3 Surf 3`` -> ``"Parameter 3 on surface 3"``.
     """
     kind = " ".join(kind.split())
@@ -797,12 +840,40 @@ def parse_compensator_header(text):
     """``["Thickness 4"]`` from the ``Compensator: Thickness   4, Min = ...`` lines.
 
     S2b: a CPAR compensator line (``Compensator: Parameter   3 on surface   3, Min = ...``) is
-    kept as ``"Parameter 3 on surface 3"``. A label of any other shape is dropped, as before.
+    kept as ``"Parameter 3 on surface 3"``. O12: a curvature or conic compensator line
+    (``Compensator: Curvature   2, ...`` / ``Compensator: Conic   2, ...``) is kept as
+    ``"Curvature 2"`` / ``"Conic 2"``. A ``Compensator:`` line whose label is none of these is
+    REFUSED (``ToleranceError``, family ``tolerancing_parse``, the line quoted), never dropped.
     """
-    return [_comp_label(kind, num) for kind, num in _COMP_HEADER_RE.findall(text)]
+    out = []
+    for lm in _COMP_LINE_RE.finditer(text):
+        hm = _COMP_HEADER_RE.match(lm.group(0))
+        if hm is None:
+            raise ToleranceError(
+                f"the tolerancing report carries a compensator line this parser does not recognise: "
+                f"{lm.group(0).strip()!r} (expected 'Compensator: Thickness|Curvature|Conic <surface>, ...' or "
+                "'Compensator: Parameter <n> on surface <surface>, ...'); refusing to drop it, because a "
+                "compensator that ran would read as absent",
+                family="tolerancing_parse",
+            )
+        out.append(_comp_label(hm.group(1), hm.group(2)))
+    return out
 
 
-_COMP_STAT_LABEL_RE = re.compile(r"^\s*(Thickness|Parameter\s+\d+)\s+Surf\s+(\d+)\s*:\s*$")
+# O12: the DLS block names a curvature compensator ``Radius Surf 2:`` (measured, p260 O14), not ``Curvature Surf 2:``;
+# both read as the header's one spelling ``"Curvature 2"`` so the header and the blocks pair.
+_COMP_STAT_KIND = {"Radius": "Curvature"}
+
+# The engine's "Early termination" line, and the warning it is served as (owner, sixth round; the sensitivity tail by ticketcleanup).
+_EARLY_TERMINATION_LINE = "Early termination, previous line results may be inaccurate"
+_EARLY_TERMINATION_WARNING = (
+    "engine_early_termination: the report ends 'Early termination, previous line results may be "
+    "inaccurate...' (the engine prints this line on every measured report with untraceable trials; it is "
+    "passed through, not acted on)"
+)
+
+
+_COMP_STAT_LABEL_RE = re.compile(r"^\s*(Thickness|Curvature|Radius|Conic|Parameter\s+\d+)\s+Surf\s+(\d+)\s*:\s*$")
 _COMP_STAT_FIELDS = (("Nominal", "nominal"), ("Mean", "mean"),
                      ("Standard Deviation", "std_dev"))
 
@@ -817,7 +888,10 @@ def parse_compensator_statistics(text, *, extremes=False):
     entry; the DEFAULT stays narrow because ``compensator_statistics`` flows into every DLS envelope.
 
     The DLS block labels each compensator `` Thickness Surf 4:`` (normalised to
-    ``"Thickness 4"``); the paraxial block is ``Change in back focus:`` (no ``Surf`` label,
+    ``"Thickness 4"``), `` Conic Surf 2:`` (``"Conic 2"``) and `` Radius Surf 2:`` (the curvature compensator,
+    ``"Curvature 2"``, the header's spelling; that block prints ``Std. Dev. (Curv)``, which is not read, so its
+    ``std_dev`` is ``None``, and its Nominal / Mean / Min / Max are RADII, so that entry alone carries
+    ``"quantity": "radius"``); the paraxial block is ``Change in back focus:`` (no ``Surf`` label,
     so it yields no entry — that block is ``_parse_back_focus``'s). A field the block lacks
     is ``None`` (never zero-filled). The caller scopes ``text`` (a DLS sensitivity report
     carries a SECOND block after the Monte Carlo section header).
@@ -840,8 +914,15 @@ def parse_compensator_statistics(text, *, extremes=False):
             continue
         lm = _COMP_STAT_LABEL_RE.match(line)
         if lm:
-            current = {"label": _comp_label(lm.group(1), lm.group(2)),
+            current = {"label": _comp_label(_COMP_STAT_KIND.get(lm.group(1), lm.group(1)), lm.group(2)),
                        "nominal": None, "mean": None, "std_dev": None}
+            if lm.group(1) == "Radius":
+                # Owner, seventh round: the block prints RADII under the header's ``Curvature N`` key; only this entry
+                # carries ``quantity`` so a radius cannot be read as a curvature (the other entries are unchanged).
+                current["quantity"] = "radius"
+                # The engine takes the Radius block's extremes in curvature and prints them as radii, so its "Minimum"
+                # (the radius at minimum curvature) can be ABOVE its "Maximum"; do not serve them as ordered radius
+                # bounds without swapping.
             if extremes:
                 current.update(minimum=None, maximum=None)
             out.append(current)
@@ -855,6 +936,19 @@ def parse_compensator_statistics(text, *, extremes=False):
                 current[key] = _to_finite_float(fm.group(1))[0]
                 break
     return out
+
+
+def parse_change_method(text):
+    """Which Change setting the engine report names (D42): ``"linear"`` or ``"unknown"``.
+
+    Only the report's ``All changes are computed using linear differences.`` line maps (captured in
+    ``doublet_B_DLS.txt``). Any other wording, or no such line, is ``"unknown"``: the other setting's own text has not
+    been probed, and the ``Estimated Performance Changes based upon Root-Sum-Square method`` heading appears in the same
+    report as the linear line, so it does not identify the setting."""
+    m = re.search(r"All changes are computed using ([^\r\n]*?)\.?\s*(?:\r?\n|$)", text)
+    if m and m.group(1).strip().lower() == "linear differences":
+        return "linear"
+    return "unknown"
 
 
 def parse_tol_report(text, *, mode, trials, criterion="wavefront", compensator="paraxial",
@@ -962,10 +1056,22 @@ def parse_tol_report(text, *, mode, trials, criterion="wavefront", compensator="
         "operand_errors": _operand_error_lines(text),
         "criterion_units": criterion_units,
         "compensators": compensators,
+        "change_method": parse_change_method(text),
     }
 
     if mode == "sensitivity":
         _parse_sensitivity(text, out, spec)
+        # O22: a DLS sensitivity report carries a Monte-Carlo tail; its untraceable trial rows are no
+        # operand errors any more, so they are named here rather than dropped silently.
+        n_tail_untraceable = sum(1 for ln in text.splitlines() if _MC_UNTRACEABLE_RE.match(ln))
+        if n_tail_untraceable:
+            out.setdefault("warnings", []).append(
+                f"{n_tail_untraceable} trial(s) in this sensitivity report's Monte-Carlo tail were untraceable "
+                "(tolerances may be too loose); the tail is not served"
+            )
+        if _EARLY_TERMINATION_LINE in text.partition("Monte Carlo Analysis:")[2]:
+            # The ruling "whenever it appears" also covers a DLS sensitivity report's Monte-Carlo tail.
+            out.setdefault("warnings", []).append(_EARLY_TERMINATION_WARNING)
         if _is_dls(compensator):
             # A DLS sensitivity report has a SECOND statistics block after the Monte Carlo
             # header (the MC pass); the sensitivity one is the text BEFORE that header.
@@ -977,7 +1083,13 @@ def parse_tol_report(text, *, mode, trials, criterion="wavefront", compensator="
         if _is_dls(compensator):
             tail = text[text.index("Monte Carlo Analysis:"):]
             out["compensator_statistics"] = parse_compensator_statistics(tail)
-            if cpar_surface is not None:
+            # A report in which EVERY trial was untraceable prints no
+            # compensator block at all (``Compensator Statistics:`` then ``No valid Monte Carlo files were generated.``,
+            # measured in report_10x_K_K_full.txt), so the two block refusals below do not apply to it: the run is
+            # served with null extrema. A report whose trials DID trace and that lacks the block is still refused.
+            no_trial_traced = ("No valid Monte Carlo files were generated" in tail
+                               or (bool(out.get("per_trial")) and all(v is None for v in out["per_trial"])))
+            if cpar_surface is not None and not no_trial_traced:
                 have = {blk["label"] for blk in out["compensator_statistics"]}
                 missing = [lab for lab in _cpar_labels(cpar_surface, cpar_pars) if lab not in have]
                 if missing:
@@ -986,7 +1098,7 @@ def parse_tol_report(text, *, mode, trials, criterion="wavefront", compensator="
                         f"{compensator} (statistics blocks missing: {missing}; found: {sorted(have)})",
                         family="tolerancing_parse",
                     )
-            if airgap_surface is not None:
+            if airgap_surface is not None and not no_trial_traced:
                 have = {blk["label"] for blk in out["compensator_statistics"]}
                 if f"Thickness {int(airgap_surface)}" not in have:
                     raise ToleranceError(
@@ -1009,15 +1121,75 @@ _CPAR_AXES = {1: ("decenter_x", "lens_units"), 2: ("decenter_y", "lens_units"),
               3: ("tilt_x", "degrees"), 4: ("tilt_y", "degrees")}
 
 
+# A compensator Min/Max cell reads back DISPLAY-ROUNDED (A3 live probe, owner round 10): 0.0125 -> 0.013,
+# 0.0167 -> 0.017, 0.000123456 -> 0.0001235, while 0.05 reads back exact. The measured rule is not one rule: 3 decimals for
+# these values, 4 significant figures for small ones. The switch lies in (0.01, 0.0125]: p260 shows 0.01 as 1.000E-02 and
+# 0.00025 as 2.500E-04 (E form, 4 significant figures), A3 shows 0.0125 as 0.013 (CPAR / COMP were not laddered between
+# 1e-3 and 1e-2; the same cell formatter is assumed, step 6 of 69ddc282).
+_DISPLAY_DECIMALS = 3
+_DISPLAY_SIG_FIGS = 4
+_DISPLAY_3DP_FLOOR = 1e-2      # below this a 3-decimal read-back is no rounding of the request (the cell shows E form): 4 sig figs only
+
+
+def _exact_15(requested, read):
+    """True when ``read`` equals ``requested`` at 15 significant digits (the engine's own double-write rounding)."""
+    return float("%.15g" % read) == float("%.15g" % requested)
+
+
+def readback_display_rounded(requested, read):
+    """True when ``read`` is ``requested`` as the cell DISPLAYS it, and is not equal to it at 15 digits.
+
+    ``read`` must be a finite float of the request's sign, never zero for a non-zero request (a no-op signature), and
+    either a 3-decimal number within half a thousandth of the request (requests of 0.01 and over) or a 4-significant-figure
+    number within half a unit of the request's own fourth significant place. Ties are accepted either way (0.0125 may read
+    0.012 or 0.013: the capture shows only up). A wrong cell, a value beyond display rounding, a zero or a sign flip is False.
+    """
+    if not (isinstance(read, float) and isinstance(requested, (int, float)) and not isinstance(requested, bool)):
+        return False
+    requested = float(requested)
+    if not (math.isfinite(read) and math.isfinite(requested)) or requested == 0.0 or read == 0.0:
+        return False
+    if (read > 0.0) != (requested > 0.0) or _exact_15(requested, read):
+        return False
+    gap = abs(read - requested)
+    if abs(requested) >= _DISPLAY_3DP_FLOOR:
+        scaled = read * 10 ** _DISPLAY_DECIMALS
+        if abs(scaled - round(scaled)) <= 1e-9 * max(1.0, abs(scaled)) and gap <= 0.5 * 10 ** -_DISPLAY_DECIMALS * (1 + 1e-9):
+            return True
+    if math.isclose(float("%.*g" % (_DISPLAY_SIG_FIGS, read)), read, rel_tol=1e-12, abs_tol=0.0):
+        half_place = 0.5 * 10 ** (math.floor(math.log10(abs(requested))) - (_DISPLAY_SIG_FIGS - 1))
+        return gap <= half_place * (1 + 1e-9)
+    return False
+
+
+def readback_matches(requested, read):
+    """A compensator bound's read-back passes: equal at 15 digits (the exact arm) or the request as the cell displays it."""
+    return (isinstance(read, float) and math.isfinite(read) and _exact_15(requested, read)) \
+        or readback_display_rounded(requested, read)
+
+
+def requested_when_display_rounded(requested, read):
+    """``(bound the run uses, display_rounded)``: the REQUEST when ``read`` is its display rounding, else ``read`` as given.
+
+    The request is what the rule id and the run use (owner, round 8); a read-back that is only display-rounded is never
+    substituted for it (owner, round 10).
+    """
+    if readback_display_rounded(requested, read):
+        return float(requested), True
+    return read, False
+
+
 def verify_cpar_rows(rows, cb1, range_deg):
     """Prove the two CPAR rows the CB-tilt compensator authored read back as written (S2b audit #5).
 
     ``rows`` is ``read_tde_rows`` output (read AFTER the rows were added). EXACTLY two ``CPAR``
     rows must exist, both on surface ``cb1``, one with ``Par#`` 3 and one with ``Par#`` 4, each
-    ``(Min, Max) == (-range_deg, +range_deg)`` at 15 significant digits (the engine rounds every
-    double write to 15). Returns the EFFECTIVE range (the read-back ``Max``, which is also what
-    ``budget_rule_id`` carries); anything else raises ``ToleranceError(family="tolerancing_run")``
-    with reason ``cpar_not_written``: nothing has been run yet.
+    ``(Min, Max) == (-range_deg, +range_deg)`` either at 15 significant digits (the engine rounds every double write to
+    15 on LDE, MFE and MCE cells, P-M2) or display-rounded (CPAR Min/Max read back 0.0125 -> 0.013, 0.0167 -> 0.017,
+    0.000123456 -> 0.0001235: the A3 probe, owner round 10; ``readback_display_rounded`` is the predicate). A zero, a
+    sign flip or a value beyond display rounding is a miswrite. Returns the read-back ``Max``; the rule id and the run
+    carry the REQUEST (owner, rounds 8 and 10); anything else raises ``ToleranceError(family="tolerancing_run")`` with
+    reason ``cpar_not_written``: nothing has been run yet.
     """
     def _fail(why):
         raise ToleranceError(
@@ -1027,7 +1199,7 @@ def verify_cpar_rows(rows, cb1, range_deg):
     cpar = [r for r in rows if r.get("type") == "CPAR"]
     if len(cpar) != 2:
         _fail(f"expected exactly 2 CPAR rows, the editor holds {len(cpar)}")
-    want = float("%.15g" % float(range_deg))
+    want = float(range_deg)
     pars = []
     for r in cpar:
         by = _row_cells_by_header(r)
@@ -1036,8 +1208,7 @@ def verify_cpar_rows(rows, cb1, range_deg):
             _fail(f"a CPAR row is on surface {surf!r}, expected the coordinate break {cb1}")
         if not _is_int(par):
             _fail(f"a CPAR row has Par# {par!r}")
-        if not (isinstance(lo, float) and isinstance(hi, float)
-                and float("%.15g" % lo) == -want and float("%.15g" % hi) == want):
+        if not (readback_matches(-want, lo) and readback_matches(want, hi)):
             _fail(f"CPAR Par# {par} reads back ({lo!r}, {hi!r}), expected ({-want!r}, {want!r})")
         pars.append(par)
     if sorted(pars) != list(_CPAR_PARS):
@@ -1051,8 +1222,8 @@ def verify_cpar_axes(rows, cb1, ranges):
     ``ranges`` is ``{par: range}`` (Par# 1 / 2 = decenter in lens units, 3 / 4 = tilt in degrees). ``rows`` is
     ``read_tde_rows`` output. EXACTLY ``len(ranges)`` ``CPAR`` rows must exist, all on surface ``cb1``, their
     ``Par#`` set equal to ``sorted(ranges)`` (no repeat), each ``(Min, Max) == (-ranges[par], +ranges[par])`` at
-    15 significant digits: a row that carries ANOTHER axis's bound fails. Returns ``{par: effective bound}`` (the
-    read-back ``Max``). Anything else raises ``ToleranceError(family="tolerancing_run")``, reason
+    15 significant digits or display-rounded (``verify_cpar_rows``): a row that carries ANOTHER axis's bound fails.
+    Returns ``{par: effective bound}`` (the read-back ``Max``). Anything else raises ``ToleranceError(family="tolerancing_run")``, reason
     ``cpar_not_written``: nothing has been run yet.
     """
     def _fail(why):
@@ -1071,9 +1242,8 @@ def verify_cpar_axes(rows, cb1, ranges):
             _fail(f"a CPAR row is on surface {surf!r}, expected the coordinate break {cb1}")
         if not (_is_int(par) and par in ranges and par not in out):
             _fail(f"a CPAR row has Par# {par!r}; expected each of {sorted(ranges)} once")
-        want = float("%.15g" % float(ranges[par]))
-        if not (isinstance(lo, float) and isinstance(hi, float)
-                and float("%.15g" % lo) == -want and float("%.15g" % hi) == want):
+        want = float(ranges[par])
+        if not (readback_matches(-want, lo) and readback_matches(want, hi)):
             _fail(f"CPAR Par# {par} reads back ({lo!r}, {hi!r}), expected ({-want!r}, {want!r})")
         out[par] = float(hi)
     if sorted(out) != sorted(ranges):
@@ -1085,9 +1255,10 @@ def verify_cpar_axes(rows, cb1, ranges):
 # Saturation of the group compensator's CPAR axes (D2) and the per-trial bound counts (Amendment B).
 # --------------------------------------------------------------------------- #
 # A CPAR value within 0.1 % of its bound counts as AT the bound (the probe's BOUND_REL).: the engine does not
-# enforce compensator bounds under OptimizeAll DLS (the report warns "Boundary constraints on compensators will be
-# ignored"; one 10x trial read 0.0714 against a +-0.05 range, 43 % past it), so a value at or past the threshold counts
-# as a hit, however far past, and a strict test would miss real hits.
+# criterion the engine ignores compensator bounds (the report warns "Boundary constraints on compensators will be
+# ignored"; one 10x trial read 0.0714 against a +-0.05 range, 43 % past it). Under other criteria the bounds are soft (a
+# small overshoot, 0.69 % of span; p260 "264 O13"). So a value at or past the threshold counts as a hit, however far
+# past, and a strict test would miss real hits.
 SAT_REL = 1e-3
 # The statistics block prints 6 decimals: an extremum is known to within this much. A value inside this band of the
 # threshold cannot be classified, so the flag is ``None`` there (never a guess).
@@ -1112,7 +1283,7 @@ def cpar_saturation(stats, cb1, effective, rel=SAT_REL):
     """Per-axis saturation of the group compensator from the MC statistics blocks (D2, fold #4).
 
     ``stats`` is ``parse_compensator_statistics(mc_tail, extremes=True)``; ``effective`` is ``{par: bound}``
-    (the read-back bound, ``verify_cpar_axes``). Returns one dict per par, sorted by par:
+    (the bound the run uses, ``verify_cpar_axes``: the request when its read-back is display-rounded). Returns one dict per par, sorted by par:
     ``{par, axis, units, range, minimum, maximum, saturated}``. ``saturated`` is
 
     * ``None`` when an extremum is unparsed, when the rule band ``r * rel`` is below the print step, or when an
@@ -1161,7 +1332,7 @@ def cpar_trial_bounds(text, cb1, ranges, *, rel=SAT_REL, n_expected=None):
     Scope: ``text[text.index("Monte Carlo Analysis:"):]``. A trial row (``<n> <criterion> <change>``) opens a
     trial; each ``Parameter <p> on Surface <cb1>: <v>`` line (recognised by that prefix, case-insensitive and
     whatever its value) with ``p`` in ``ranges`` sets that trial's value for ``p``. A value is AT_MIN when ``v <= -r(1-rel)`` and AT_MAX when
-    ``v >= r(1-rel)``, ``r = ranges[p]`` (the read-back bound). Returns::
+    ``v >= r(1-rel)``, ``r = ranges[p]`` (the bound the run uses: the request when its read-back is display-rounded). Returns::
 
         {"n_trials": N, "axes": {p: {"n_at_min": int, "n_at_max": int}},
          "n_trials_at_bound": int,          # trials with ANY axis at EITHER bound (union)
@@ -1170,6 +1341,10 @@ def cpar_trial_bounds(text, cb1, ranges, *, rel=SAT_REL, n_expected=None):
     or ``None`` (never zero-filled) when the pairing is not provable: no MC header, no trial, a trial without
     exactly one finite value per requested axis (missing, duplicate, non-finite), a requested-axis line before
     the first trial row, or ``n_trials != n_expected`` (the legacy parser's ``parsed_trial_count``).
+
+    An untraceable trial row (``<n> Lens cannot be traced, ...``) is a trial with NO reading. It is counted
+    in ``n_trials`` and in ``at_bound`` (flag ``False``: the yield fails it as non-finite), and adds nothing to the
+    per-axis or union bound counts. A value line right after it is unpairable (``None``).
     """
     start = text.find("Monte Carlo Analysis:")
     if start < 0 or not ranges:
@@ -1182,6 +1357,10 @@ def cpar_trial_bounds(text, cb1, ranges, *, rel=SAT_REL, n_expected=None):
             cur = {}
             trials.append(cur)
             continue
+        if _MC_UNTRACEABLE_RE.match(line):      #: a trial with no reading; a value line after it is unpairable
+            cur = None
+            trials.append(None)
+            continue
         m = _CPAR_TRIAL_PREFIX_RE.match(line)
         if m is None or int(m.group(2)) != int(cb1) or int(m.group(1)) not in ranges:
             continue
@@ -1193,13 +1372,13 @@ def cpar_trial_bounds(text, cb1, ranges, *, rel=SAT_REL, n_expected=None):
         cur[par] = value
     if not trials or (n_expected is not None and len(trials) != int(n_expected)):
         return None
-    if any(sorted(t) != pars for t in trials):
+    if any(t is not None and sorted(t) != pars for t in trials):
         return None
     axes = {p: {"n_at_min": 0, "n_at_max": 0} for p in pars}
     at_bound = []
     for t in trials:
         hit = False
-        for p in pars:
+        for p in (pars if t is not None else ()):       # an untraceable trial has no reading: counted, flag False
             th = float(ranges[p]) * (1.0 - rel)
             if t[p] <= -th:
                 axes[p]["n_at_min"] += 1
@@ -1236,6 +1415,9 @@ def mc_trial_series(text, wanted, *, n_expected=None):
     ``[{key: value}] * N`` in report order, or ``None`` (never zero-filled) when the pairing is not provable: no MC
     header, nothing wanted, no trial, a wanted line before the first trial, a duplicate or non-finite value, a trial
     missing a wanted key, or ``len(trials) != n_expected``.
+
+    An untraceable trial row (``<n> Lens cannot be traced, ...``) keeps its slot as ``None`` (it has no
+    reading), so ``len(trials)`` still equals ``parsed_trial_count``; a wanted line right after it is unpairable.
     """
     start = text.find("Monte Carlo Analysis:")
     if start < 0 or not wanted:
@@ -1246,6 +1428,10 @@ def mc_trial_series(text, wanted, *, n_expected=None):
         if _MC_TRIAL_ROW_RE.match(line):
             cur = {}
             trials.append(cur)
+            continue
+        if _MC_UNTRACEABLE_RE.match(line):      #: a trial with no reading (None); a value line after it is unpairable
+            cur = None
+            trials.append(None)
             continue
         key, end = None, 0
         m = _THICK_TRIAL_PREFIX_RE.match(line)
@@ -1264,7 +1450,7 @@ def mc_trial_series(text, wanted, *, n_expected=None):
         cur[key] = value
     if not trials or (n_expected is not None and len(trials) != int(n_expected)):
         return None
-    if any(set(t) != set(wanted) for t in trials):
+    if any(t is not None and set(t) != set(wanted) for t in trials):
         return None
     return trials
 
@@ -1306,10 +1492,15 @@ def airgap_trial_bounds(text, surface, nominal_lde, travel, *, rel=SAT_REL, n_ex
     series = mc_trial_series(text, {("T", int(surface))}, n_expected=n_expected)
     if series is None:
         return None
-    values = [t[("T", int(surface))] for t in series]
+    # An untraceable trial has no gap reading: it keeps its slot (None, flag False; the yield fails it as
+    # non-finite) and is left out of the extrema and the counts. No traceable trial at all is unpairable.
+    values = [None if t is None else t[("T", int(surface))] for t in series]
+    read = [v for v in values if v is not None]
+    if not read:
+        return None
     decidable, ratio = airgap_print_decidable(nominal_lde, travel)
-    out = {"n_trials": len(values), "values": values, "minimum": min(values), "maximum": max(values),
-           "overshoot": max(0.0, max(abs(v - nominal_lde) for v in values) - float(travel)),
+    out = {"n_trials": len(values), "values": values, "minimum": min(read), "maximum": max(read),
+           "overshoot": max(0.0, max(abs(v - nominal_lde) for v in read) - float(travel)),
            "n_at_min": None, "n_at_max": None, "n_trials_at_bound": None, "n_at_bound_by_print_step": None,
            "at_bound": None, "print_ratio": ratio, "reason": None if decidable else "print_resolution"}
     if not decidable:
@@ -1318,6 +1509,9 @@ def airgap_trial_bounds(text, surface, nominal_lde, travel, *, rel=SAT_REL, n_ex
     n_min = n_max = n_step = 0
     flags = []
     for v in values:
+        if v is None:                                   # untraceable: no reading, never at a limit
+            flags.append(False)
+            continue
         off, step = v - float(nominal_lde), _print_step(v)
         at_min, at_max = off <= -th + step, off >= th - step
         n_step += (at_min and off > -th) or (at_max and off < th)
@@ -1341,7 +1535,9 @@ def cpar_saturation_from_trials(text, cb1, effective, *, n_expected=None):
     series = mc_trial_series(text, {("P", int(cb1), p) for p in pars}, n_expected=n_expected)
     blocks = []
     for p in pars:
-        vals = None if series is None else [t[("P", int(cb1), p)] for t in series]
+        vals = None if series is None else [t[("P", int(cb1), p)] for t in series if t is not None]
+        if not vals:                    # unpairable, or every trial untraceable: no extremum
+            vals = None
         blocks.append({"label": f"Parameter {p} on surface {int(cb1)}",
                        "minimum": None if vals is None else min(vals), "maximum": None if vals is None else max(vals)})
     return cpar_saturation(blocks, cb1, effective)
@@ -1391,7 +1587,8 @@ def verify_airgap_row(rows, surface, travel, back_surface):
 
     ``rows`` is ``read_tde_rows`` output read AFTER the gap row was added. EXACTLY two COMP rows: one on ``back_surface``
     and one on ``surface`` (a gap on the back surface is a duplicate and fails; so is any third row), Code 0 each, the gap's row
-    ``(-travel, +travel)`` at 15 significant digits. Returns the effective travel (the read-back ``Max``). Anything else
+    ``(-travel, +travel)`` at 15 significant digits or display-rounded (``verify_cpar_rows``; COMP Min/Max reads back
+    0.0125 -> 0.013, owner round 10). Returns the effective travel (the read-back ``Max``). Anything else
     raises ``ToleranceError(family="tolerancing_run", reason="airgap_not_written")``: nothing has been run yet.
     ``check_wizard_rows`` keeps its exactly-one-COMP rule for the wizard's own rows: it runs BEFORE this row exists.
     """
@@ -1406,10 +1603,9 @@ def verify_airgap_row(rows, surface, travel, back_surface):
     if any(c["code"] != 0 for c in comps):
         _fail(f"a COMP row carries Code {[c['code'] for c in comps]}, expected 0")
     gap = next(c for c in comps if c["surface"] == int(surface))
-    want = float("%.15g" % float(travel))
+    want = float(travel)
     lo, hi = gap["min"], gap["max"]
-    if not (isinstance(lo, float) and isinstance(hi, float)
-            and float("%.15g" % lo) == -want and float("%.15g" % hi) == want):
+    if not (readback_matches(-want, lo) and readback_matches(want, hi)):
         _fail(f"the gap COMP reads back ({lo!r}, {hi!r}), expected ({-want!r}, {want!r})")
     return float(hi)
 
@@ -1448,7 +1644,7 @@ def mc_dls_proof(text, back_surface, back_thickness=None, bounds=None):
     if sd == 0:
         warnings.append(
             "compensator_did_not_move: the per-trial back-gap compensator value is constant "
-            "across all %d trials (sd == 0); the DLS compensation did not act" % len(vals))
+            "across the %d traced trials (sd == 0); the DLS compensation did not act" % len(vals))
     if (back_thickness is not None and bounds and bounds.get("min") is not None
             and bounds.get("max") is not None):
         lo, hi = back_thickness + bounds["min"], back_thickness + bounds["max"]
@@ -1737,11 +1933,22 @@ def _parse_monte_carlo(text, out, trials):
         )
     scope = text[mc_header.start():]
 
+    # O7: an indexed "<n> Lens cannot be traced, ..." row is a TRIAL (the engine prints it in place of the
+    # numbers), so it counts toward N and its per_trial slot is None (a failed build: ``_pick.stats`` fails a
+    # non-finite value). The rows are read in REPORT order: the at-bound flags pair with ``per_trial`` by position.
+    rows = list(_MC_ROW_RE.finditer(scope))
+    parsed_count = len(rows)
+    n_untraceable = sum(1 for m in rows if m.group(1) is None)
+    # EVERY trial untraceable is SERVED (yield 0, statistics null), not refused.
+    # Only a report whose N rows are all untraceable qualifies; a short one, or one with no untraceable row, still
+    # takes the refusals below.
+    all_untraceable = parsed_count > 0 and n_untraceable == parsed_count == int(trials)
+
     mean, mean_ok = _to_finite_float(_search(scope, r"Mean\s+" + _NUM))
     std, std_ok = _to_finite_float(_search(scope, r"Std Dev\s+" + _NUM))
     best, best_ok = _to_finite_float(_search(scope, r"Best\s+" + _NUM))
     worst, worst_ok = _to_finite_float(_search(scope, r"Worst\s+" + _NUM))
-    if not (mean_ok and std_ok and best_ok and worst_ok):
+    if not (mean_ok and std_ok and best_ok and worst_ok) and not all_untraceable:
         # G5: MC requires all four headline stats finite.
         raise ToleranceError(
             "the Monte-Carlo report is missing a finite mean/std/best/worst statistic "
@@ -1751,7 +1958,7 @@ def _parse_monte_carlo(text, out, trials):
     # MC ordering sanity (a cheap honesty canary): best <= mean <= worst. An impossible
     # ordering (best > worst, mean outside [best, worst]) means a corrupted/mislabelled
     # report -> LOUD, never a structurally-impossible verdict.
-    if not (best <= mean <= worst):
+    if not all_untraceable and not (best <= mean <= worst):
         raise ToleranceError(
             f"the Monte-Carlo statistics are not ordered best <= mean <= worst "
             f"(best={best!r}, mean={mean!r}, worst={worst!r}); the report is corrupted",
@@ -1767,7 +1974,7 @@ def _parse_monte_carlo(text, out, trials):
         if found:
             cumulative[pc] = v
             cum_order.append((pc, v))
-    if len(cum_order) < 5:
+    if len(cum_order) < 5 and not all_untraceable:
         missing = [pc for pc in ("90%", "80%", "50%", "20%", "10%") if pc not in cumulative]
         out.setdefault("warnings", []).append(
             f"Monte-Carlo cumulative percentile(s) {', '.join(missing)} not found in "
@@ -1787,13 +1994,10 @@ def _parse_monte_carlo(text, out, trials):
     # Per-trial lines: "<n>  <criterion>  <change>" (probe §5). The COUNT is the G6
     # cross-check; the values feed the optional ``full`` per_trial array. Scoped to the
     # MC section so a stray numeric triple elsewhere cannot inflate the count.
-    trial_pairs = re.findall(
-        r"^\s*\d+\s+([0-9.E+\-]+)\s+([0-9.E+\-]+)\s*$", scope, re.M
-    )
-    parsed_count = len(trial_pairs)
     if parsed_count != int(trials):
         # G6: the parsed per-trial count MUST equal the echoed trials — name BOTH
-        # counts (never silently report fewer trials than asked).
+        # counts (never silently report fewer trials than asked). A report that is genuinely short (rows missing
+        # with no untraceable line to account for them) is still the truncated refusal.
         raise ToleranceError(
             f"the Monte-Carlo report parsed {parsed_count} per-trial rows but the run "
             f"was configured for {int(trials)} trials; refusing to report a "
@@ -1801,9 +2005,37 @@ def _parse_monte_carlo(text, out, trials):
             family="tolerancing_parse",
         )
     per_trial = []
-    for crit_tok, _chg_tok in trial_pairs:
-        v, found = _to_finite_float(crit_tok)
+    for m in rows:
+        v, found = _to_finite_float(m.group(1))
         per_trial.append(v if found else None)
+    if n_untraceable:
+        # The ruling's text, literal, then the coverage: the engine's own mean / std / best / worst / percentiles
+        # (``monte_carlo``) cover the traceable trials only ("Number of traceable Monte Carlo files generated"),
+        # while a yield is computed from ``per_trial``, which holds all N.
+        out.setdefault("warnings", []).append(
+            f"mc_trials_untraceable: {n_untraceable} of {parsed_count} trials untraceable, counted as fails"
+        )
+        if all_untraceable:
+            out["warnings"].append(
+                "monte_carlo_traceable_only: no trial was traceable, so the monte_carlo statistics (mean, std_dev, "
+                "best, worst, cumulative_probability) are null and compensator_statistics hold nothing the engine "
+                f"computed; the yield counts all {parsed_count} trials as fails"
+            )
+        else:
+            out["warnings"].append(
+                f"monte_carlo_traceable_only: monte_carlo mean, std_dev, best and worst, and "
+                f"compensator_statistics, are the engine's statistics over the {parsed_count - n_untraceable} traceable "
+                f"trials only (cumulative_probability is empty: the engine printed no percentile rows; "
+                f"every measured report with untraceable trials had 5 trials, and no report of 8 trials "
+                f"or fewer prints them); "
+                f"a yield counts all "
+                f"{parsed_count} trials, the {n_untraceable} untraceable ones as fails"
+            )
+    if _EARLY_TERMINATION_LINE in scope:
+        # Owner ruling, sixth round: passed through WHENEVER the line appears. Every measured report with
+        # untraceable trials ends with it although every row is present, and none without them does (207 reports
+        # scanned); it is passed through, not acted on.
+        out.setdefault("warnings", []).append(_EARLY_TERMINATION_WARNING)
 
     out["monte_carlo"] = {
         "mean": mean,
@@ -1811,6 +2043,8 @@ def _parse_monte_carlo(text, out, trials):
         "best": best,
         "worst": worst,
         "cumulative_probability": cumulative,
+    } if not all_untraceable else {
+        "mean": None, "std_dev": None, "best": None, "worst": None, "cumulative_probability": None,
     }
     out["per_trial"] = per_trial
     out["parsed_trial_count"] = parsed_count
@@ -1855,7 +2089,8 @@ def _default_tolerances(system):
 
     One TRAD+TTHI per POWERED surface + one TIND+TABB per GLASS surface, over the
     INTERIOR surfaces (1..N-2; OBJECT 0 and IMAGE N-1 excluded). SKIPS a flat/``inf``
-    radius for TRAD (probe §1: TRAD on an inf radius is a degenerate no-change) and an
+    radius for TRAD (TRAD on an inf radius is a degenerate no-change; the manual
+    tolerances a plano surface in fringes, TFRN, which this default set does not author) and an
     AIR surface for TIND/TABB. A surface with glass authors all four; an air surface
     with a real (powered) radius authors TRAD+TTHI only. NEVER opens a tool / authors a
     TDE row — it returns the entry list the handler authors.
@@ -1941,7 +2176,8 @@ _ENTRY_ROLE_KEYS = {
     "mce_row": "mce_row",
     "mce_config": "mce_config",
 }
-# The two range layouts that REQUIRE a ``surface2`` (Surf1 < Surf2 client-side, §3.1).
+# The two range layouts that REQUIRE a ``surface2`` (client-side): ``surf_range`` takes Surf1 <= Surf2,
+# ``surf_range_roll`` takes Surf1 < Surf2.
 _RANGE_LAYOUTS = frozenset({"surf_range", "surf_range_roll"})
 
 
@@ -2076,7 +2312,8 @@ def _bare_grin_hint(system, surface, token):
         return ""
     if token == "TIND":
         return (
-            " — this is a bare-cell GRIN surface: the base index n0 is Par#=2; author "
+            " — this is a bare-cell GRIN surface: on Gradient 2 and 3 the base index n0 is Par#=2 "
+            "(the Par# map is per GRIN type); on those, author "
             "TPAR(param=2) for the base-index fabrication tolerance (a material-bound "
             "GRIN, whose index comes from a catalog entry rather than these cells, has no "
             "tolerance path here)."
@@ -2114,7 +2351,7 @@ def validate_tolerances(system, tolerances, *, strict=False):
       the tool MUST NOT open with one in the set.
 
     Guards (each mutate-fails, L25): G13 unknown token (operand-agnostic, table-keyed);
-    G-INPUT-EXTRACELL extra/absent cell; range surface2 + surface<surface2; delta XOR
+    G-INPUT-EXTRACELL extra/absent cell; range surface2 + surface<=surface2 (surface<surface2 for a roll range); delta XOR
     (min,max); control/compensator-carrying-delta reject; G10 integral-float surface;
     G11 surface client-side bound; G15 TIND/TABB needs glass; G16 degenerate-TRAD skip.
     """
@@ -2173,7 +2410,9 @@ def validate_tolerances(system, tolerances, *, strict=False):
             gap = tier
             msg = (getattr(meta, "reason", None)
                    or (f"{token} needs a coordinate-break surface; supported after the "
-                       "reflective/CB cycle lands. Use TETX/TEDX (surface tilt/decenter) "
+                       "reflective/CB cycle lands. Use TETX/TEDX (element tilt/decenter, pivoting at "
+                       "the front vertex; the pivot can change an element's sensitivity by up to about "
+                       "70x on the measured 10x, so insert a dummy surface at the pivot you mean) "
                        "meanwhile." if gap == "cb_required"
                        else f"{token} requires a non-sequential surface."))
             known_gaps.append({
@@ -2223,8 +2462,9 @@ def validate_tolerances(system, tolerances, *, strict=False):
             msg = (
                 f"{token} exposes parameter cell(s) {cell_list} that need additional "
                 "parameters not yet probe-grounded; refusing rather than silently "
-                "defaulting them to 0 (which would author a different tolerance than "
-                "intended). File a follow-up to probe-ground these cells."
+                "defaulting them to 0 (for ISO operands Units 0 is nm, currently the only valid unit; "
+                "Statistics 0/1 on ISOB-D is a modelling choice the caller must make; the tool "
+                "has no key to set either cell). File a follow-up to probe-ground these cells."
             )
             known_gaps.append({
                 "type": token, "gap": "param_required",
@@ -2289,7 +2529,7 @@ def validate_tolerances(system, tolerances, *, strict=False):
                      "units": getattr(meta, "units", None),
                      "cell_layout": getattr(meta, "cell_layout", None)}
 
-        # Range layouts REQUIRE surface2 + surface < surface2 (client-side, §3.1).
+        # Range layouts REQUIRE surface2 + surface <= surface2 (surface < surface2 for a roll range) (client-side).
         layout = getattr(meta, "cell_layout", None)
         if "surface2" in roles:
             if layout in _RANGE_LAYOUTS and "surface2" not in entry:
@@ -2309,11 +2549,23 @@ def validate_tolerances(system, tolerances, *, strict=False):
                         f"(interior 1..{image_surf - 1})"
                     )
                     continue
-                if layout in _RANGE_LAYOUTS and not (surface < surf2):
+                # O16 (owner, third round): a tilt/decenter range row may name ONE surface
+                # (surface == surface2; p260: the engine accepts it and it perturbs the system). A
+                # REVERSED pair is the engine's own 'Illegal surface ranges.' (p260 positive control).
+                # The roll layouts keep the strict rule: the manual says TRLX/TRLY/TRLR "Surf1 must not
+                # equal Surf2" and the equal pair was not probed for TARX/TARY/TARR.
+                if layout == "surf_range" and surf2 < surface:
+                    errors.append(
+                        f"tolerances[{i}] {token} requires surface <= surface2 "
+                        f"(got {surface} > {surf2}); the engine reports 'Illegal "
+                        "surface ranges.' for a reversed pair"
+                    )
+                    continue
+                if layout == "surf_range_roll" and not (surface < surf2):
                     errors.append(
                         f"tolerances[{i}] {token} requires surface < surface2 "
-                        f"(got {surface} >= {surf2}); the engine reports 'Illegal "
-                        "surface ranges.'"
+                        f"(got {surface} >= {surf2}); this is the tool's own rule for a roll "
+                        "range (the manual: Surf1 must not equal Surf2), not an engine message"
                     )
                     continue
                 validated["surface2"] = surf2
@@ -2333,6 +2585,10 @@ def validate_tolerances(system, tolerances, *, strict=False):
                 validated[key] = val
         if cell_err:
             continue
+        if getattr(meta, "units_by_code", None) is not None:
+            # TRAD: the unit follows the row's Code (0 lens units, 1 percent of the radius); an omitted
+            # code writes the cell's default 0; any other Code is unproven -> None (+ a served note).
+            validated["units"] = _cat.units_for(meta, validated.get("code", 0))
 
         # (GRIN §1.2b-1) the REQUIRED-PARAM firewall, catalog-scoped. An
         # ``is_param_perturbation_op`` op (the SHARED predicate — today exactly TPAR/TPAI)
@@ -2344,8 +2600,8 @@ def validate_tolerances(system, tolerances, *, strict=False):
             if "param" not in entry:
                 errors.append(
                     f"tolerances[{i}] {token} targets a surface Par# cell and REQUIRES "
-                    "'param' (the 1-based Par# — on a GRIN surface Par2=n0, "
-                    "Par3..Par8=the profile coefficients); omitting it would author a "
+                    "'param' (the 1-based Par# — the map is per GRIN type; on Gradient 2 and 3 "
+                    "Par2=n0, Par3..Par8=the profile coefficients); omitting it would author a "
                     "phantom Par#=0 perturbation"
                 )
                 continue
@@ -2442,7 +2698,10 @@ def validate_tolerances(system, tolerances, *, strict=False):
                     f"tolerances[{i}] delta must be a finite number > 0, got {delta!r}"
                 )
                 continue
-            validated["min"] = -float(delta)
+            # O11 (owner, fourth round): a non-negative operand (TSDR, TEDR; TARR, TRLR for Min)
+            # has no negative side, so one delta is Min 0 .. Max delta (the manual: Min must be >= 0).
+            validated["min"] = (0.0 if token in _cat.NONNEGATIVE_MIN_OPERANDS
+                                else -float(delta))
             validated["max"] = float(delta)
             validated["delta"] = float(delta)
         else:
@@ -2464,6 +2723,13 @@ def validate_tolerances(system, tolerances, *, strict=False):
                 errors.append(
                     f"tolerances[{i}] {token}: requires min < max (got min={mn!r}, "
                     f"max={mx!r})"
+                )
+                continue
+            if token in _cat.NONNEGATIVE_MIN_OPERANDS and float(mn) < 0:
+                errors.append(
+                    f"tolerances[{i}] {token}: negative_min: Min must be >= 0 for {token} "
+                    f"(manual: the radial or roll operand has no negative side), got min={mn!r}; "
+                    "give 'delta' for Min 0..Max delta"
                 )
                 continue
             validated["min"] = float(mn)
@@ -2491,7 +2757,8 @@ def validate_tolerances(system, tolerances, *, strict=False):
             if _is_flat(radius):
                 warnings.append(
                     f"TRAD on surface {surface} skipped: the radius is flat/infinite "
-                    f"({radius!r}) so a radius perturbation is degenerate (no change)"
+                    f"({radius!r}) so a radius perturbation is degenerate (no change); the manual "
+                    "tolerances a plano surface in fringes (TFRN), which the default set does not author"
                 )
                 continue
         authored.append(validated)
@@ -2610,7 +2877,8 @@ def reconcile_authored_vs_parsed(authored, parsed):
 
     L26 self-check — does escalating structural_zero OVER-escalate (false
     positive)? NO on the tested lenses: the probe classified structural_zero as
-    ``supported_row_zero_change`` — these ops (TCMU/TCIO/TCEO/TPAR/TPAI/TETZ/TSDI) produce a
+    ``supported_row_zero_change`` — these ops (TCMU/TCIO/TCEO/TPAR/TPAI/TETZ/TSDI; TSDI is a
+    semi-diameter tolerance, zero while the SD clips no ray) produce a
     ZERO-CHANGE ROW, not an omission, so in practice a structural_zero op is keyed (matched
     via ``_consume``) -> marked ran -> never reaches the escalation branch. The escalation
     fires ONLY if a structural_zero op is GENUINELY omitted (no keyed row, no error) — an
@@ -2728,7 +2996,7 @@ def reconcile_authored_vs_parsed(authored, parsed):
     def _is_range_marker(s2):
         """True iff ``s2`` is a real range Surf2 (>= 1). 0/None = a non-range placeholder.
 
-        A range op is validated as ``1 <= surface2 < image_surf`` (and ``surface < surface2``),
+        A range op is validated as ``1 <= surface2 < image_surf`` (and ``surface <= surface2``; ``surface < surface2`` for a roll range),
         so a real range Surf2 is always >= 1; the parser renders a BLANK Surf2 column as 0
         (or None when unreadable) — both mean "this is NOT a range row".
         """
@@ -3224,6 +3492,9 @@ __all__ = [
     "parse_compensator_header",
     "parse_compensator_statistics",
     "verify_cpar_rows",
+    "readback_display_rounded",
+    "readback_matches",
+    "requested_when_display_rounded",
     "parse_comp_values",
     "mc_dls_proof",
     "read_tde_rows",
@@ -3291,7 +3562,10 @@ def tde_rows_to_authored(rows, *, vendor=None):
     production reconciler keys it as a RANGE row: the entry gets ``surface2 = Adjust``.
     EVERY entry gets ``tier``, ``family`` AND ``units`` from the catalog (A's departure from
     the bench, which set the tier only and so left ``authored_operands[].units`` null);
-    ``vendor == "Asphericon"`` sets ``units=None`` on TRAD rows (the unit is unverified).
+    A TRAD row's unit comes from its own Code cell (0 lens_units, 1 percent, any other None): the Asphericon
+    preset writes Code 1 (the presets capture, O9 / os-lane T516:
+    Round4),
+    so ``vendor`` no longer changes a unit (kept for the callers' signature).
     ``skipped`` = rows the catalog cannot express (a type not in the catalog, or a non-zero
     ``other`` int cell that is not the TTHI Adjust): a FAILING channel when non-empty.
     """
@@ -3327,7 +3601,7 @@ def tde_rows_to_authored(rows, *, vendor=None):
             continue
         e["tier"] = meta.tier
         e["family"] = meta.family
-        e["units"] = None if (vendor == "Asphericon" and t == "TRAD") else meta.units
+        e["units"] = _cat.units_for(meta, e.get("code"))
         authored.append(e)
     return authored, skipped
 
@@ -3447,8 +3721,8 @@ def apply_wizard_budget(system, budget):
             "back_surface": n - 2, "comp": _comp_bounds(rows)}
 
 
-# The engine WRITES element rows rounded (probe: tilt property 0.0167 -> rows +-0.017), so the
-# row value may differ from the request by up to this much (Amendment 1).
+# Only the TDE cell's display/read-back rounds (0.0167 -> 0.017, 0.000123456 -> 0.0001235; no single rule); the engine runs the
+# full value (p260 O8). The row value we READ may differ from the request by up to this much (Amendment 1).
 _ELEMENT_ROUND_TOL = 5e-4
 # Amendment 2: the absolute leg alone admits a sixfold budget on a tiny request (0.0001 -> 0.0006),
 # so the gap must ALSO be within this fraction of the request; the 1e-12 epsilon on the absolute
@@ -3478,7 +3752,7 @@ def check_wizard_rows(rows, back_surface, budget):
       among the TEDX / TEDY / TETX / TETY rows with ``Surf1 < Surf2`` (the ``Surf1 == Surf2``
       rows are the preset's SURFACE tilt/decenter and are ignored) there must be at least one
       of EACH, every row on one axis must carry the same symmetric ``(-v, +v)``, and ``v`` must
-      be within 5e-4 of the request (the engine writes the rows ROUNDED: 0.0167 -> 0.017). A
+      be within 5e-4 of the request (the cell read-back is rounded for display, 0.0167 -> 0.017, 0.000123456 -> 0.0001235; the engine runs the full value, p260 O8). A
       clamped setter or a flag that did not take would otherwise run a different budget under
       the requested ``budget_rule_id``.
 

@@ -64,3 +64,27 @@ def provenance_ledger_path(pkg_root=_PKG_ROOT, repo_root=_REPO_ROOT, package_dir
     if is_source_checkout(pkg_root):
         return os.path.join(repo_root, LEDGER_NAME)
     return os.path.join(package_dir, "data", PROVENANCE_MARKER_NAME)
+
+
+# A folder holding the built reference data (the two operand catalogs and the manual corpus)
+# for an install whose package folder lacks them, such as a git-archive export of a clone.
+DATA_DIR_ENV = "OPTIVIBE_REFERENCE_DATA_DIR"
+
+
+def reference_data_path(package_path):
+    """Return the data file a reader should open for ``package_path``.
+
+    The package's own copy wins whenever it exists, stale or not, so a build in the package
+    folder is never silently replaced by another one. Only when it is absent is the same file
+    name looked up in ``$OPTIVIBE_REFERENCE_DATA_DIR``. When neither exists the package path
+    comes back unchanged, and the reader reports the data as unavailable, as before.
+    Builders keep writing to the package path; only readers resolve through here.
+    """
+    if os.path.isfile(package_path):
+        return package_path
+    base = os.environ.get(DATA_DIR_ENV)
+    if base:
+        candidate = os.path.join(base, os.path.basename(package_path))
+        if os.path.isfile(candidate):
+            return candidate
+    return package_path

@@ -26,7 +26,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Tuple
 
-from . import catalog_build, glass_build, manual_build, tolerance_build
+from . import _paths, catalog_build, glass_build, manual_build, tolerance_build
 from ._envelope import error_envelope
 from .errors import ReferenceLayerError, ToolParamError, UnknownToolError
 
@@ -224,13 +224,17 @@ class Dispatcher:
         # ran the vendor-data build has no baked JSON: guard with isfile-else-None
         # (the copy's glass degrade pattern) so __init__ NEVER crashes with a
         # FileNotFoundError — dispatch answers operand_catalog_unavailable instead.
+        # Each of the three user-built data files (merit catalog, manual corpus, tolerance
+        # catalog) is read from the package folder, or from $OPTIVIBE_REFERENCE_DATA_DIR
+        # when the package folder lacks it (``_paths.reference_data_path``).
+        merit_json = _paths.reference_data_path(catalog_build.CATALOG_JSON_PATH)
         if conn is not None:
             self._conn = conn
-        elif os.path.isfile(catalog_build.CATALOG_JSON_PATH):
+        elif os.path.isfile(merit_json):
             # finding 10: a present-but-corrupt/truncated catalog degrades to None
             # (operand_catalog_unavailable), never crashes __init__.
             self._conn = _safe_open_catalog(
-                catalog_build.open_catalog, db_path, _what="merit catalog"
+                catalog_build.open_catalog, db_path, merit_json, _what="merit catalog"
             )
         else:
             self._conn = None
@@ -260,8 +264,12 @@ class Dispatcher:
                 _what="manual corpus", _family="corpus_unavailable",
             )
         else:
+            # Only a copy in the configured data folder is passed in; otherwise the
+            # opener runs under its own default, as it always has.
+            folder_copy = _paths.reference_data_path(manual_build.MANUAL_DB_PATH)
             self._manual_conn = _safe_open_catalog(
                 manual_build.open_manual_corpus,
+                *(() if folder_copy == manual_build.MANUAL_DB_PATH else (folder_copy,)),
                 _what="manual corpus", _family="corpus_unavailable",
             )
         # The glass connection is OPTIONAL (user-built-JSON model, like the
@@ -296,6 +304,7 @@ class Dispatcher:
         # tolerance_operand_catalog.json when it exists. An absent file
         # -> None; a present but unreadable one -> the _safe_open_catalog belt -> None.
         # Both answer operand_catalog_unavailable with domain="tolerance" at dispatch.
+        tolerance_json = _paths.reference_data_path(tolerance_build.TOLERANCE_CATALOG_JSON_PATH)
         if tolerance_conn is not None:
             self._tolerance_conn = tolerance_conn
         elif tolerance_db_path is not None:
@@ -303,10 +312,11 @@ class Dispatcher:
                 tolerance_build.open_tolerance_catalog, tolerance_db_path,
                 _what="tolerance catalog",
             )
-        elif os.path.isfile(tolerance_build.TOLERANCE_CATALOG_JSON_PATH):
+        elif os.path.isfile(tolerance_json):
             # finding 10: a present-but-corrupt tolerance catalog degrades to None.
             self._tolerance_conn = _safe_open_catalog(
-                tolerance_build.open_tolerance_catalog, _what="tolerance catalog"
+                tolerance_build.open_tolerance_catalog, ":memory:", tolerance_json,
+                _what="tolerance catalog"
             )
         else:
             # Same fresh-clone degrade as the merit conn (user-built-JSON model): a
@@ -454,7 +464,8 @@ class Dispatcher:
                     f"{operand_domain} operand catalog absent or unreadable on "
                     "this machine (see stderr WARN); build it with "
                     "`optivibe-build-data` (from a clone: "
-                    "scripts/build_vendor_data.py; see PROVENANCE.md)",
+                    "scripts/build_vendor_data.py; see PROVENANCE.md), or set "
+                    "OPTIVIBE_REFERENCE_DATA_DIR to a folder that holds a built copy",
                     domain=operand_domain,
                 )
             elif spec.kind == _MANUAL_RAG_KIND and conn is None:
@@ -470,7 +481,8 @@ class Dispatcher:
                     "another builder version on this machine (a stale build also "
                     "printed a stderr WARN naming both versions); rebuild with "
                     "`optivibe-build-data` (from a clone: "
-                    "scripts/build_manual_corpus.py)",
+                    "scripts/build_manual_corpus.py), or set "
+                    "OPTIVIBE_REFERENCE_DATA_DIR to a folder that holds a built copy",
                 )
             elif spec.kind == _GLASS_KIND and conn is None:
                 # The user-built glass catalog was never built on this machine —

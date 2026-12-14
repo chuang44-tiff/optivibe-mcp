@@ -10,8 +10,10 @@ wavelengths. By DEFAULT a round is one analysis PER FIELD (``Field.SetFieldNumbe
 per analysis at pupil 2 on the 10x lens). Native ``monte_carlo`` / ``pick_push`` stay the judge.
 
 GENERALLY DO NOT USE IT WITH THE PUSH. Quick Yield with a push compensator (CPAR rows on a coordinate-break pair)
-read 83 % on a lens whose native push judge read 57.5 %; the gap opens only once the push compensates, and the push
-is the part Quick Yield models worst (it cannot count at-bound pushes and has no worst-field statistic). So this mode
+read 83 % (its "Field: All" composite) on a lens whose native push judge read 57.5 % (its worst field); those are
+different statistics. A refocus-only control already shows a gap (Quick Yield 19.2 % against native worst-field 12.0 +- 2.3
+and composite 15.3 %). That the push widens the gap is a hypothesis until a native push run on a composite merit is made;
+the push is the part Quick Yield models worst (it cannot count at-bound pushes and has no worst-field statistic). So this mode
 builds NO push variant: no coordinate-break pair, no CPAR rows, and a ``cb_group`` / ``cb_tilt`` request is refused.
 The push group is identified by one native ``pick_push`` / ``monte_carlo`` call at the end of the loop, never here.
 
@@ -19,7 +21,8 @@ WHAT THE NUMBER IS (per field, the default). Each field's own Quick Yield cumula
 at that field's threshold (``threshold`` is a number for every field, or a list with one value per field). Every field is
 drawn SEPARATELY, so each field's yield is a MARGINAL pass rate. The headline (``worst_field`` and the top-level
 ``yield``) is the LOWEST of those marginals (tie: the higher P90): an UPPER BOUND on the pass rate of every field
-passing in the SAME trial, which is what the native ``monte_carlo`` / ``pick_push`` judge scores. A censored field read is
+passing in the SAME trial, for the same evaluator, pupil sampling and converged compensator (the native
+``monte_carlo`` / ``pick_push`` judge has a push, so this is not a bound on its yield). A censored field read is
 a bound: when another field's bound can lie below the picked field's yield, two exact fields tie on yield and P90, or two
 uncensored fields lie within 2 combined yield SE of each other, the worst field is ``selection_uncertain``
 (``competing_fields`` names them) and the headline is ``censored``, so a baseline comparison never calls it
@@ -81,8 +84,8 @@ _FORBIDDEN = ("tolerances", "include_mechanical", "strict", "output_file", "full
 _PUSH_KEYS = ("cb_group", "cb_tilt")
 STATISTIC = ("Quick Yield, one analysis per field: each field's RMS wavefront (waves) cumulative curve read at that field's "
              "threshold. The headline is the LOWEST of the per-field MARGINAL pass rates (each field drawn separately), "
-             "an UPPER BOUND on the pass rate of every field passing in one trial (the native monte_carlo / pick_push "
-             "judge); NOT comparable with their yields; compare only with another per-field quick_yield result")
+             "an UPPER BOUND on the pass rate of every field passing in one trial, for the same evaluator, pupil sampling and "
+             "compensation (not a bound on the native push judge); NOT comparable with their yields; compare only with another per-field quick_yield result")
 STATISTIC_COMPOSITE = ("Quick Yield 'Field: All' composite RMS wavefront (waves) read off its cumulative curve: NOT the worst-field "
                        "judge statistic and NOT comparable with monte_carlo / pick_push yields; compare only with another "
                        "quick_yield result")
@@ -435,7 +438,9 @@ def summarise(records, trials):
 
     The yield SE is ``sqrt(p (1 - p) / (trials * n))`` for any repeat count (the repeats were measured to behave as a
     binomial: 1.14x the binomial variance over 148 reads); ``repeat_sd`` and ``yields`` stay published as diagnostics. The
-    p50 / p90 / mean SEs stay ``repeat_sd / sqrt(repeats)`` (they have no binomial analogue)."""
+    p50 / p90 / mean SEs stay ``repeat_sd / sqrt(repeats)`` (their spread over repeats, with 1-2 df at 2-3 repeats; a
+    single curve can also carry an order-statistic interval for a quantile and SD/sqrt(N) for the mean, not served here).
+    A pooled yield that averages censored bound values serves ``se`` None with ``se_reason`` (D14)."""
     n = len(records)
     yields = [r["yield"] for r in records]
     p90s = [r["p90"] for r in records if r["p90"] is not None]
@@ -448,6 +453,12 @@ def summarise(records, trials):
            "yields": yields, "repeat_sd": _sd(yields)}
     if y is None:
         out["se"], out["se_kind"] = None, None
+    elif bounds:
+        # D14: a pooled yield that averages censored bound values (upper, lower or mixed) is a bound, not a
+        # binomial proportion: no SE is served for it.
+        out["se"], out["se_kind"] = None, None
+        out["se_reason"] = (f"the pooled yield averages censored bound values (bound: {out['bound']}); a binomial SE on it "
+                            "has no meaning")
     elif n > 1:
         out["se"] = math.sqrt(max(y * (1.0 - y), 0.0) / (trials * n))
         out["se_kind"] = ("binomial over trials*repeats (the repeats behave as a binomial; repeat_sd is reported but "
@@ -463,6 +474,23 @@ def summarise(records, trials):
                        "se": None if sd is None else sd / math.sqrt(len(vals)),
                        "se_kind": None if sd is None else "repeat_sd/sqrt(repeats)"}
     return out, stats
+
+
+_T975 = ((1, 12.706), (2, 4.303), (3, 3.182), (4, 2.776), (5, 2.571), (6, 2.447), (7, 2.365), (8, 2.306), (9, 2.262),
+         (10, 2.228), (11, 2.201), (12, 2.179), (13, 2.160), (14, 2.145), (15, 2.131), (16, 2.120), (17, 2.110),
+         (18, 2.101), (19, 2.093), (20, 2.086), (25, 2.060), (30, 2.042), (40, 2.021), (60, 2.000), (120, 1.980))
+
+
+def t_critical_975(df):
+    """Two-sided 95 % Student-t critical value at ``df`` degrees of freedom (textbook table; between rows, the lower
+    row's larger value; 1.960 beyond 120). ``df`` < 1 has no estimate: returns inf, so nothing resolves."""
+    if df < 1:
+        return math.inf
+    got = math.inf
+    for k, v in _T975:
+        if k <= df:
+            got = v
+    return 1.960 if df > 120 else got
 
 
 def _same(a, b):
@@ -505,9 +533,12 @@ def paired(base, cand):
             return {"value": None, "se": None, "resolved": None}
         d = vb - va
         if a.get("se") is None or b.get("se") is None:
-            return {"value": d, "se": None, "resolved": None if comparable else False}
+            return {"value": d, "se": None, "resolved": False if (censored or not comparable) else None}
         se = math.sqrt(a["se"] ** 2 + b["se"] ** 2)
-        resolved = bool(comparable and not censored and abs(d) > 2.0 * se)
+        crit = 2.0
+        if name in ("p90", "mean") and a.get("values") and b.get("values"):
+            crit = t_critical_975(min(len(a["values"]), len(b["values"])) - 1)    # D12: few repeats, few df
+        resolved = bool(comparable and not censored and abs(d) > crit * se)
         return {"value": d, "se": se, "resolved": resolved}
 
     cens = base["yield"]["censored"] or cand["yield"]["censored"]
@@ -518,7 +549,7 @@ def paired(base, cand):
            "d_p90": diff("p90", base["p90"], cand["p90"]),
            "d_mean": diff("mean", base["mean"], cand["mean"]),
            "censored": cens, "se_rule": ("unpaired: sqrt(se_a^2 + se_b^2), the noise of both reads (about 1.4x one read); "
-                       "resolved when |difference| > 2 SE")}
+                       "resolved when |difference| > 2 SE (P90 and mean: > t at repeats - 1 df, 12.706 at 2 repeats)")}
     bf, cf = base.get("fields"), cand.get("fields")
     if bf and cf and len(bf) == len(cf):
         out["fields"] = [{"field": b["field"],
@@ -898,8 +929,7 @@ def _run(session, params):
                 "native pick_push / monte_carlo call")
         wiz = _tc.apply_wizard_budget(system, budget)
         effective = _tc.check_wizard_rows(wiz["rows"], wiz["back_surface"], budget)
-        eff_budget = dict(budget, **effective)
-        rule_id = _tc.budget_rule_id(eff_budget, None, False)
+        rule_id = _tc.budget_rule_id(budget, None, False)   # keyed on the REQUESTED value (owner round 8), as in tolerance_run
         budget_digest = _tc.budget_digest(_tc.read_tde_rows(system.TDE))
         try:
             topology = _tc.topology_digest(system)

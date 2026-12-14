@@ -270,9 +270,17 @@ _TOLERANCE_SAFETY_FIELDS = ("category", "precondition_class", "run_verdict")
 # ride a committed artifact, R6/R7). This SUBSUMES the old ``_SHIP_FORBIDDEN_FIELDS``
 # denylist (those 3 are simply not in the allowlist).
 _SYNONYMS_ALLOWED_FIELDS = frozenset({"synonyms", "units", "units_source"})
+# A TOLERANCE row may also carry ``authored_description``: a short description written
+# in our own words (never manual text) for a code the manual extract does not cover. It is
+# reviewed prose of our own, so it may ride the committed file; the verbatim ``description``
+# field still may not.
+# Its ``authored_citation`` is a page POINTER (``manual:p<N>``) to where the facts it
+# states can be checked; the two fields come as a pair.
+PROVENANCE_DESCRIPTION_FIELD = "authored_description"
+PROVENANCE_CITATION_FIELD = "authored_citation"
 _TOLERANCE_SYNONYMS_ALLOWED_FIELDS = _SYNONYMS_ALLOWED_FIELDS | frozenset(
     _TOLERANCE_SAFETY_FIELDS
-)
+) | frozenset({PROVENANCE_DESCRIPTION_FIELD, PROVENANCE_CITATION_FIELD})
 
 # The committed ``operand_semantics.json`` row ALLOWLIST (schema-CLOSED, the same
 # discipline as the synonyms allowlists above) — the ONE definition;
@@ -373,6 +381,21 @@ def load_synonyms_rows(synonyms_path, *, tolerance=False):
             f"outside the allowlist {sorted(allowed)} (verbatim/unknown content "
             "must never ride a committed artifact)"
         ))
+        # An own-words description and its page pointer come as a pair, both non-empty.
+        has_desc = PROVENANCE_DESCRIPTION_FIELD in row
+        has_cite = PROVENANCE_CITATION_FIELD in row
+        _require(has_desc == has_cite, (
+            f"{code}: {PROVENANCE_DESCRIPTION_FIELD} and {PROVENANCE_CITATION_FIELD} "
+            "must come together"
+        ))
+        if has_desc:
+            _require(isinstance(row[PROVENANCE_DESCRIPTION_FIELD], str)
+                     and row[PROVENANCE_DESCRIPTION_FIELD].strip()
+                     and isinstance(row[PROVENANCE_CITATION_FIELD], str)
+                     and row[PROVENANCE_CITATION_FIELD].startswith("manual:p"), (
+                f"{code}: an own-words description must be non-empty text with a "
+                "manual:p<N> page pointer"
+            ))
         # synonyms KEY present + a str (empty permitted; null/non-str is a HARD ERROR).
         _require("synonyms" in row, (
             f"{code}: committed synonyms row is MISSING the 'synonyms' key "
