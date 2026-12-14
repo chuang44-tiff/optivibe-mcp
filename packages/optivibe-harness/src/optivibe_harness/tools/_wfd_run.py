@@ -383,7 +383,8 @@ def build_envelope(sens_env, cfg, res, pack, acq, spec, wall_s, timings, paired_
     if res.get("gap_flags") is not None:
         out["yield"] = tr._mc_yield_block(list(res["values"]), cfg["compensator"], list(res["push_flags"]), cfg["threshold"],
                                           CRITERION_NAME, airgap=True,
-                                          airgap_at_bound=[x or s for x, s in zip(res["gap_flags"], res["straddle_flags"])])
+                                          airgap_at_bound=[x or s or c for x, s, c in zip(res["gap_flags"], res["straddle_flags"],
+                                                                                    res["certified_flags"])])
     else:
         out["yield"] = tr._mc_yield_block(list(res["values"]), cfg["compensator"], list(res["at_bound"]), cfg["threshold"], CRITERION_NAME,
                                           honour_at_bound=True)

@@ -17,7 +17,7 @@ Pack (``wfd_pack v1``, amended; only what the core reads is validated, extra met
   An air-gap call adds ``columns.airgap {r, z_lo, z_hi, nonlinearity}`` (the gap carrier at nominal -/+ r), ``limits.airgap = r``,
   ``airgap {surface, travel_mm, nominal_lde, carrier}`` and per row ``gap_move`` (+1 when the row's own thickness cell is the gap
   carrier, -1 when its adjust cell is; absent = 0). The gap's bound is judged on the ABSOLUTE offset ``e = d + X @ gap_move``
-  (the native rule); ``result["push_flags"]`` / ``result["gap_flags"]`` are two of the three flag sets whose OR is ``result["at_bound"]`` (the third, ``result["straddle_flags"]``, is a failed straddle).
+  (the native rule); ``result["push_flags"]`` / ``result["gap_flags"]`` are two of the four flag sets whose OR is ``result["at_bound"]`` (the third, ``result["straddle_flags"]``, is a failed straddle; the fourth, ``result["certified_flags"]``, a draw the certificate proves at a fail limit).
   Row arrays are ``[F][W][T]`` lists (``null`` on an absent side). Fold rows carry ``native`` readings (criterion in
   waves at lo / hi); their quadratic is built here (``fold_rms2``).
 
@@ -1230,12 +1230,13 @@ def _evaluate(pack, threshold, n, order, objective, full):
     if isinstance(pack.doc.get("push"), dict):   # a refocus-only pack keeps its block byte-identical
         res["gauge"]["push_group"] = pack.doc["push"].get("group")
     if push_cols or isinstance(pack.doc.get("push"), dict) or ag is not None:
-        res["push_flags"] = [bool(x) for x in push_b]    # a push (or gap) call always carries its own flags: at_bound also holds the straddle
+        res["push_flags"] = [bool(x) for x in push_b]    # a push (or gap) call always carries its own flags: at_bound also holds the straddle and the certified-at-limit draws
     if ag is not None:                          # a call without a gap carries none of these keys
         res["gauge"]["airgap_surface"] = ag["block"]["surface"]
         res["gauge"]["nominal_compensated"] = ag["block"]["nominal_compensated"]
         res["airgap"] = ag["block"]
         res["straddle_flags"] = [bool(x) for x in und]       # a failed straddle is its own flag set: it rides neither push nor gap
+        res["certified_flags"] = [bool(x) for x in cal]      # a draw the certificate proves at a fail limit: also its own set
         res["gap_flags"] = [bool(x) for x in ag["flags"]]
     return res
 

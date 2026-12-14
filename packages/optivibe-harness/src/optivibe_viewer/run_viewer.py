@@ -1011,7 +1011,7 @@ class Viewer:
             if key not in self.payloads:
                 try:
                     self.payloads[key] = lens_model().lens_payload(lens, bl)
-                except (ZeroDivisionError, ValueError, OverflowError):   # an exact-edge lens must not fail the /api/lens request
+                except (ZeroDivisionError, ValueError, OverflowError, IndexError):   # an exact-edge or malformed lens must not fail the /api/lens request
                     return {"empty": True}
             if which == "live" and c is not None:
                 extra.update(file=self.live["rel"], mtime=self.live["mtime"])

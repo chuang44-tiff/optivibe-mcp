@@ -571,8 +571,8 @@ def rays_for(lens, rows=None):
     overflow) is a typed no-rays reason, never an exception."""
     try:
         return _rays_for(lens, rows)
-    except (ZeroDivisionError, ValueError, OverflowError):
-        return {"ok": False, "reason": "ray trace degenerate (zero denominator or out of range)"}
+    except (ZeroDivisionError, ValueError, OverflowError, IndexError):
+        return {"ok": False, "reason": "ray trace degenerate or a header value unreadable"}
 
 
 def _rays_for(lens, rows=None):
