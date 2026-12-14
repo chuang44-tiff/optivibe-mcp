@@ -1009,7 +1009,10 @@ class Viewer:
                 return {"empty": True}
             key = (ident, base["id"] if base else None, (self.parsed.get(base["id"]) or (None,))[0] if base else None)
             if key not in self.payloads:
-                self.payloads[key] = lens_model().lens_payload(lens, bl)
+                try:
+                    self.payloads[key] = lens_model().lens_payload(lens, bl)
+                except (ZeroDivisionError, ValueError, OverflowError):   # an exact-edge lens must not fail the /api/lens request
+                    return {"empty": True}
             if which == "live" and c is not None:
                 extra.update(file=self.live["rel"], mtime=self.live["mtime"])
             extra["png_rev"] = self._png_rev(extra["png_id"])                 # beside the cached payload, never in it: the file can change under the same lens

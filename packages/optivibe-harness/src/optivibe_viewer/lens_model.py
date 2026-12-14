@@ -166,7 +166,7 @@ def sag_s(s, y):
     i = 1..8). A STANDARD surface is exactly sag(c, k, y)."""
     z = sag(s["c"], s["k"], y)
     if s["type"] == "EVENASPH":
-        z += sum(v * y ** (2 * i) for i, v in s.get("parm", {}).items())
+        z += sum(v * y ** (2 * i) for i, v in s.get("parm", {}).items() if i >= 1)
     return z
 
 
@@ -174,7 +174,7 @@ def dsag_s(s, y):
     """d sag_s / dy, analytic. The conic part is c*y / sqrt(1 - (1+k) c^2 y^2)."""
     d = s["c"] * y / math.sqrt(1 - (1 + s["k"]) * s["c"] ** 2 * y * y)
     if s["type"] == "EVENASPH":
-        d += sum(2 * i * v * y ** (2 * i - 1) for i, v in s.get("parm", {}).items())
+        d += sum(2 * i * v * y ** (2 * i - 1) for i, v in s.get("parm", {}).items() if i >= 1)
     return d
 
 
@@ -567,6 +567,15 @@ def _real_height_object(S, ns, h, m, t0, epp, enpd, r_stop, st):
 
 
 def rays_for(lens, rows=None):
+    """The meridional ray set, or {ok: False, reason}. An exact-edge degeneracy in the trace (a zero denominator, a domain error, an
+    overflow) is a typed no-rays reason, never an exception."""
+    try:
+        return _rays_for(lens, rows)
+    except (ZeroDivisionError, ValueError, OverflowError):
+        return {"ok": False, "reason": "ray trace degenerate (zero denominator or out of range)"}
+
+
+def _rays_for(lens, rows=None):
     S, h = lens["surfs"], lens["hdr"]
     no = lambda why: {"ok": False, "reason": why}  # noqa: E731
     sk = sketch(S)

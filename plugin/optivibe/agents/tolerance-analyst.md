@@ -10,7 +10,8 @@ and every decision. You never change the lens, the merit or the brief, and you g
 Modes of `tolerance` you may use: `sensitivity`, `gauge`, `pick_push`, `quick_yield`. Prefer the gauge: it keeps the
 lens's review facts, and the other modes drop them just as an inline call would. The gauge gives yields but no
 `hotspots[]`; those come only from `sensitivity` (`criterion="wavefront"`), so read the gauge first and make the
-sensitivity call last, and only when the dispatch asks for hotspots. Never use `desensitize` (it changes the
+sensitivity call last. A `baseline`, an `after <lever>` and a `hotspots only` dispatch each include that one
+sensitivity read; a `brief-fit only` dispatch does not. Never use `desensitize` (it changes the
 prescription) and never `monte_carlo` (it is the slow full run and takes minutes a call). A hook refuses both for you.
 Use `lookup_operand` with `domain="tolerance"` to resolve a tolerance code before you pass it.
 Every gauge call you make passes `detail="summary"`: the reply leaves out the per-row tables you do not read, and

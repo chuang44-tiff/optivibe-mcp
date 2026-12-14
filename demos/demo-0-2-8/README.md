@@ -151,6 +151,9 @@ subagents. The agent had:
 - five subagent definitions;
 - six hook scripts on tool calls, turn ends and subagent ends.
 
+These counts describe the bench the runs used. The shipped repository differs: it has six subagent definitions
+(the tolerance analyst among them), and none of its hooks runs on subagent ends.
+
 The brief allowed the local optimizer only.
 
 | lens | start | minutes | designer calls | reviewer calls | optimizer runs | saves | reviewer dispatches |
@@ -227,6 +230,7 @@ A hook refuses `optimize` when the merit function has changed since the agent la
 > "T2: the merit function changed since it was last read back. Missing: a read of the operand rows. Call
 > serialize_merit, check the rows, then optimize again."
 
+This hook belongs to the bench the runs used and is not in the shipped repository, so its text is not found there.
 11 calls were refused with this text over the four runs (3 / 3 / 4 / 1). In the camera run with one asphere, one more
 refusal was for a kept candidate with no layout review yet.
 

@@ -1183,7 +1183,10 @@ def _evaluate(pack, threshold, n, order, objective, full):
     worst = rms_all.max(axis=1)                              # the worst over the user fields AND their images
     push_cols = [i for i, lab in enumerate(pack.comp_labels) if lab in PUSH_FAIL_LABELS]
     push_b = ((at_min | at_max)[:, push_cols].any(axis=1) if push_cols else np.zeros(n, bool))
-    at_bound = at_lim | und                                  # = push_b OR the gap's flags OR the straddle flags
+    # = push_b OR the gap's flags OR the straddle flags OR the certified-at-limit flags: a draw the certificate proves sits at a
+    # push/tilt/gap fail limit FAILS although its primal d is not yet on the edge (the native MC fails a trial at the push limit;
+    # the house convention counts at-bound trials as failed builds). cal and und can overlap (und only excludes at_lim)
+    at_bound = at_lim | und | cal
     ag = None
     if gi is not None:
         ag = _airgap_block(pack, objective, lim, gi, d, gm, at_min, at_max, warnings, maps, order)
