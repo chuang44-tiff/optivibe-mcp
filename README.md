@@ -2,6 +2,12 @@
 
 English | [中文](README.zh-CN.md)
 
+[![PyPI](https://img.shields.io/pypi/v/optivibe-mcp)](https://pypi.org/project/optivibe-mcp/)
+[![Python](https://img.shields.io/badge/python-%E2%89%A53.11-blue)](https://pypi.org/project/optivibe-mcp/)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![tests](https://github.com/chuang44-tiff/optivibe-mcp/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/chuang44-tiff/optivibe-mcp/actions/workflows/tests.yml)
+[![Downloads](https://static.pepy.tech/badge/optivibe-mcp/month)](https://pepy.tech/project/optivibe-mcp)
+[![MCP Registry](https://img.shields.io/badge/MCP%20Registry-listed-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.chuang44-tiff/optivibe-mcp)
 [![optivibe-mcp MCP server](https://glama.ai/mcp/servers/chuang44-tiff/optivibe-mcp/badges/score.svg)](https://glama.ai/mcp/servers/chuang44-tiff/optivibe-mcp)
 
 **Lens design with an AI agent.** optivibe-mcp gives a coding agent such as Claude Code typed tools for Zemax
@@ -99,8 +105,9 @@ generate it from your own licensed OpticStudio install.
 
 *A 16 mm f/2.8 machine-vision lens for PCB inspection at 500 mm on a 1.1-inch sensor, designed from a written brief
 with no starting lens, in one unattended 93-minute run. The kept best (7 elements, one asphere) meets every nominal
-target in the brief. Judged as built against an 80 % target: 97.2 % on the challenge's tolerance table, 60.1 % on a
-looser camera-grade table. The [0.2.8 demo](demos/demo-0-2-8/README.md) has the brief, the lens file and the judging.*
+target in the brief. Judged as built against an 80 % target: 97.2 % on the higher-precision camera-grade table the brief
+named, and 60.1 % on a looser camera-grade table that the agent never saw, judged with a different rule. The
+[0.2.8 demo](demos/demo-0-2-8/README.md) has the brief, the lens file and the judging.*
 
 | Demo | Result |
 |---|---|

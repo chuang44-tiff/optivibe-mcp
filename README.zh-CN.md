@@ -2,6 +2,14 @@
 
 [English](README.md) | 中文
 
+[![PyPI](https://img.shields.io/pypi/v/optivibe-mcp)](https://pypi.org/project/optivibe-mcp/)
+[![Python](https://img.shields.io/badge/python-%E2%89%A53.11-blue)](https://pypi.org/project/optivibe-mcp/)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![tests](https://github.com/chuang44-tiff/optivibe-mcp/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/chuang44-tiff/optivibe-mcp/actions/workflows/tests.yml)
+[![Downloads](https://static.pepy.tech/badge/optivibe-mcp/month)](https://pepy.tech/project/optivibe-mcp)
+[![MCP Registry](https://img.shields.io/badge/MCP%20Registry-listed-blue)](https://registry.modelcontextprotocol.io/v0/servers?search=io.github.chuang44-tiff/optivibe-mcp)
+[![optivibe-mcp MCP server](https://glama.ai/mcp/servers/chuang44-tiff/optivibe-mcp/badges/score.svg)](https://glama.ai/mcp/servers/chuang44-tiff/optivibe-mcp)
+
 **用 AI 智能体做光学设计。** optivibe-mcp 为 Claude Code 等编程智能体提供一套调用 Zemax OpticStudio 的类型化工具，
 以及一组技能（skills），引导一个镜头从初始结构出发，经过选玻璃，完成基于实际加工（as-built）的公差分析。本项目仍处于实验阶段。
 
@@ -13,8 +21,8 @@
 ![智能体根据一份书面设计要求、没有初始镜头，设计出一个 16 mm f/2.8 机器视觉镜头，在运行查看器中回放](doc/run-viewer/one-shot-mv16.gif)
 
 *一份设计要求，没有初始镜头：用于 500 mm 处 PCB 检测、1.1 英寸传感器的 16 mm f/2.8 机器视觉镜头，一次无人值守运行，用时 93 分钟。
-保留的最佳结果（7 片透镜，一个非球面）满足设计要求中的全部名义指标。按实际加工评判（目标 80 %）：在挑战题给出的公差表上为 97.2 %，
-在较宽松的相机级公差表上为 60.1 %。详见 [0.2.8 演示](demos/demo-0-2-8/README.md)（英文）。*
+保留的最佳结果（7 片透镜，一个非球面）满足设计要求中的全部名义指标。按实际加工评判（目标 80 %）：在设计要求指定的高精度相机级公差表上为 97.2 %，
+在智能体从未见过、且评判规则不同的较宽松相机级公差表上为 60.1 %。详见 [0.2.8 演示](demos/demo-0-2-8/README.md)（英文）。*
 
 | | |
 |---|---|
