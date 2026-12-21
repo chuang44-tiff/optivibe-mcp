@@ -148,7 +148,7 @@ def validate(params):
                       "opened" % (list(ALLOWED), unknown), "gauge_param", "unexpected_param")
     budget = tr._resolve_budget(params)
     if budget is None:
-        raise _refuse("mode='gauge' needs budget={vendor, grade, element_decenter, element_tilt}; nothing was opened",
+        raise _refuse("mode='gauge' needs budget={vendor, grade, element_decenter, element_tilt} (0 turns that axis off); nothing was opened",
                       "gauge_param", "budget_required")
     if not dict.__contains__(params, "threshold"):
         raise _refuse("mode='gauge' needs a numeric threshold (waves at each ray's own wavelength (measured on axis); each trial's worst field is compared with it); nothing was opened",

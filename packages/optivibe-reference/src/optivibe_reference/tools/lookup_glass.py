@@ -26,6 +26,12 @@ unknown or the coefficient data is invalid) the tool returns a typed
 ``ok:True`` payload carrying a null index (GLASS-2 item 1). Therefore a success
 payload's ``index_at_wavelength`` is ALWAYS non-null when ``wavelength`` is given.
 
+Band: an optional ``band_short`` / ``band_center`` / ``band_long`` (µm, all three or none,
+``_glass_common.resolve_band``) adds ``band``, ``n_band``, ``v_band`` and ``p_band`` (the
+band's Abbe number and partial dispersion). A band wavelength outside ``[min_wave,
+max_wave]`` -> ``wavelength_out_of_range``; a covered band with no computable dispersion ->
+``index_unavailable``. ``vd`` and ``pg_f`` stay the visible-band numbers.
+
 Out-of-band rows return the FULL key set with null/false validity fields (shape
 parity) — the cardinal-failure defense surfaces at the tool boundary too.
 """
@@ -37,7 +43,14 @@ from ..errors import ToolParamError
 from ..glass_build import in_band
 from ..glass_dispersion import index_at
 from ..server import ToolSpec
-from ._glass_common import ambiguous_message, candidate_entry, normalize_catalog
+from ._glass_common import (
+    ambiguous_message,
+    band_covered,
+    band_numbers,
+    candidate_entry,
+    normalize_catalog,
+    resolve_band,
+)
 
 _TOOL = "lookup_glass"
 
@@ -172,6 +185,7 @@ def lookup_glass(db_conn, params):
 
     catalog = normalize_catalog(params.get("catalog"))
     wavelength = _validate_wavelength(params.get("wavelength"))
+    band = resolve_band(params)
 
     # An empty / blank name can never be a stored glass name (§7).
     if not name.strip():
@@ -194,7 +208,7 @@ def lookup_glass(db_conn, params):
         ]
         return error_envelope(
             _TOOL, "ambiguous_glass",
-            ambiguous_message("name", len(candidates), "catalog"),
+            ambiguous_message("name", len(candidates), "catalog", band),
             name=name, candidates=candidates, candidate_count=len(candidates),
         )
 
@@ -206,6 +220,15 @@ def lookup_glass(db_conn, params):
             _TOOL, "wavelength_out_of_range",
             "wavelength outside the catalog [min_wave, max_wave] band",
             name=d["name"], catalog=d["catalog"], wavelength=wavelength,
+            min_wave=d["min_wave"], max_wave=d["max_wave"],
+        )
+
+    # A band: refuse it when any of its wavelengths is outside the formula range, as above.
+    if band is not None and not band_covered(d["min_wave"], d["max_wave"], band):
+        return error_envelope(
+            _TOOL, "wavelength_out_of_range",
+            "band outside the catalog [min_wave, max_wave] band",
+            name=d["name"], catalog=d["catalog"], band=list(band),
             min_wave=d["min_wave"], max_wave=d["max_wave"],
         )
 
@@ -232,6 +255,21 @@ def lookup_glass(db_conn, params):
             )
         payload["wavelength"] = wavelength
         payload["index_at_wavelength"] = index
+    if band is not None:
+        numbers = band_numbers(d["formula"], _parse_cd(d["cd"]), d["min_wave"], d["max_wave"], band)
+        if numbers is None:
+            return error_envelope(
+                _TOOL, "index_unavailable",
+                "band inside the formula range but no dispersion could be computed for this glass "
+                "-- the dispersion formula is unknown, the coefficient data is invalid, or the "
+                "index changes too little across the band to resolve (under 1e-9)",
+                name=d["name"], catalog=d["catalog"],
+                formula=d["formula"], formula_name=d["formula_name"], band=list(band),
+            )
+        payload["band"] = list(band)
+        payload["n_band"] = list(numbers[2])
+        payload["v_band"] = numbers[0]
+        payload["p_band"] = numbers[1]
     return payload
 
 
@@ -243,7 +281,11 @@ LOOKUP_GLASS_SPEC = ToolSpec(
         "Get a glass's optical data by name - refractive index Nd, Abbe number "
         "Vd, cardinal-line indices, and relative partial dispersion Pg,F (with "
         "manufacturer delta-Pg,F), plus per-field validity flags. Pass an optional "
-        "wavelength in um for the index at that wavelength. Gotcha: a bare name "
+        "wavelength in um for the index at that wavelength. Vd and Pg,F are visible-band numbers "
+        "(lines d, F, C and g). For another band give band_short, band_center and band_long in um "
+        "(all three): the result adds n_band (index at the three), v_band = (n_center - 1) / "
+        "(n_short - n_long) and p_band = (n_short - n_center) / (n_short - n_long); a band "
+        "outside the glass's formula range is refused (wavelength_out_of_range). Gotcha: a bare name "
         "that collides across catalogs returns an ambiguous_glass candidate list "
         "(qualify it), an out-of-band wavelength is refused rather than "
         "extrapolated, and an in-band wavelength with no computable index returns "
@@ -258,6 +300,9 @@ LOOKUP_GLASS_SPEC = ToolSpec(
         "name": "string",
         "catalog": "string",
         "wavelength": "number",
+        "band_short": "number",
+        "band_center": "number",
+        "band_long": "number",
     },
 )
 

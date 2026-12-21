@@ -8,9 +8,12 @@
 <style>
 :root{--bg:#f3f5f7;--panel:#fbfcfd;--ink:#1b2430;--dim:#677284;--rule:#cfd5dc;--glass:#dbe7f1;--glass-line:#36597c;--band:#edf2f7;--accent:#2f6aa6;
 --amb1:#fbeec6;--amb2:#f0c454;--amb-ink:#7d5200;--red:#b3261e;--green:#16864a;--f1:#1f6fb2;--f2:#2a9a6a;--f3:#b5651d;--f4:#a23b72;
+--bot-ink:#181816;--bot-ink2:#76746c;--bot-limb:#181816;--bot-outline:none;--bot-glass:#cee0ee;--bot-glass-hi:#e8f1f8;--bot-acc:#d6542c;--bot-card:#fffffc;--bot-shadow:rgba(24,24,22,.14);--bot-cone:rgba(206,224,238,.65);--bot-spec-b:#3664c4;--bot-spec-g:#3a945c;
+--bot-vision:#279da5;--bot-aberration:#6a46aa;--bot-colour:#b43c74;--bot-tolerance:#8a9735;
 --mono:"Cascadia Mono","JetBrains Mono",Consolas,ui-monospace,monospace;--sans:system-ui,"Segoe UI",sans-serif}
 :root[data-theme=dark]{--bg:#12161c;--panel:#171c23;--ink:#d8dee6;--dim:#8b95a4;--rule:#2c343e;--glass:#1d3246;--glass-line:#86afd6;--band:#1a222c;--accent:#7fb0e6;
---amb1:#3b3117;--amb2:#6e5413;--amb-ink:#f2c35e;--red:#ff6f62;--green:#3dd17a;--f1:#6fb3f0;--f2:#5fd4a0;--f3:#f0a35e;--f4:#e27cb4}
+--amb1:#3b3117;--amb2:#6e5413;--amb-ink:#f2c35e;--red:#ff6f62;--green:#3dd17a;--f1:#6fb3f0;--f2:#5fd4a0;--f3:#f0a35e;--f4:#e27cb4;
+--bot-ink:#2b3440;--bot-ink2:#9ba6b5;--bot-limb:#9ba6b5;--bot-outline:#8b95a4;--bot-glass:#2c4e6e;--bot-glass-hi:#7fb0e6;--bot-acc:#ee6c45;--bot-card:#e8edf3;--bot-shadow:rgba(0,0,0,.42);--bot-cone:rgba(127,176,230,.24);--bot-spec-b:#6b96f0;--bot-spec-g:#5cd18c}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html{background:var(--bg);color:var(--ink)}
@@ -43,6 +46,11 @@ h2{font:600 12px/18px var(--sans);margin:0 0 2px;display:flex;justify-content:sp
 h2 .r{font-weight:400}
 #trendbox{padding:4px 10px 2px}#trend svg{display:block;width:100%}
 .tk{cursor:pointer}
+.pfh{color:var(--dim);font-size:11px}.pfbody{display:flex;gap:10px;align-items:flex-start}.pfbody.nar{display:block}.pfl{flex:1;min-width:240px}
+.pf{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}.pfr{cursor:pointer;display:flex;gap:6px;align-items:center;line-height:16px;padding:0 2px}.pfr:hover{background:var(--band)}.pfr.stale,.pfr.stale span{color:var(--dim)}.pfr.stale svg{opacity:.45}
+.pfr.sel{outline:1px solid var(--ink);outline-offset:-1px}.pfl0{width:10ch;overflow:hidden;text-overflow:ellipsis}.pfv{width:5ch;text-align:right}.pfm{width:6ch;text-align:right}
+#trend .pf svg{display:inline-block;width:90px;height:12px}
+.perfc{margin-top:6px}.perfc th{font:600 11px/16px var(--sans);color:var(--dim);text-align:left;padding:0 8px 0 0;border-bottom:1px solid var(--rule)}#spec .perfc td{white-space:normal;padding:0 8px 0 0}#spec .perfc td.k{white-space:nowrap}.perfc tr.stale td{color:var(--dim)}
 #strip{display:flex;align-items:center;gap:8px;background:var(--panel)}
 #chips{flex:1;display:flex;gap:2px;overflow-x:auto;scrollbar-width:thin;padding:1px 0}
 .chip,.btn{font:12px/20px var(--mono);font-variant-numeric:tabular-nums;border:1px solid var(--rule);background:transparent;color:var(--ink);padding:0 6px;cursor:pointer;white-space:nowrap;border-radius:2px}
@@ -124,8 +132,8 @@ section[data-sized]>.grip{position:sticky;bottom:-6px;background:var(--bg)}
 section[data-sized]>h2{position:sticky;top:-6px;margin-top:-6px;padding-top:6px;background:var(--bg);z-index:1}
 h2[tabindex]{cursor:pointer;justify-content:flex-start;user-select:none}
 h2[tabindex] .r{margin-left:auto}
-h2[tabindex]::before{content:"BE";flex:none;width:1.3em;color:var(--dim)}
-section[data-folded]>h2[tabindex]::before{content:"B8"}
+h2[tabindex]::before{content:"\25BE";flex:none;width:1.3em;color:var(--dim)}
+section[data-folded]>h2[tabindex]::before{content:"\25B8"}
 h2[tabindex]:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 section[data-folded]>*:not(h2){display:none}
 section[data-folded]{max-height:none!important;overflow:visible}
@@ -134,6 +142,26 @@ section[data-folded]{max-height:none!important;overflow:visible}
 #sbar{display:inline-block;height:6px;border:1px solid var(--ink);border-top:0;vertical-align:bottom}
 #slab{margin-left:6px;color:var(--ink)}
 .s-active{color:var(--green)}.s-ended{color:var(--dim)}.s-timeout,.s-killed{color:var(--amb-ink)}.s-failed{color:var(--red)}
+#bot{order:6;background:var(--panel);padding:5px 10px}
+@media (min-width:900px){#bot{order:0}}
+#bot .bot-row{display:flex;align-items:center;gap:8px;min-height:50px}
+#bot .bot-stage{display:flex;align-items:flex-end;gap:2px;flex:none}#bot .bot-stage svg{display:block;overflow:visible}
+#bot .bot-bub{position:relative;flex:1;min-width:0;border:1px solid var(--rule);background:var(--bg);border-radius:3px;padding:4px 8px;line-height:16px}
+#bot .bot-bub::before{content:"";position:absolute;left:-5px;top:14px;width:8px;height:8px;background:var(--bg);border-left:1px solid var(--rule);border-bottom:1px solid var(--rule);transform:rotate(45deg)}
+#bot .bot-meta{font:10px/14px var(--mono);color:var(--dim);margin-top:1px;display:flex;gap:8px;align-items:center}
+#bot .bot-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--green)}
+#bot .bot-dot.warn{background:var(--amb2)}#bot .bot-dot.err{background:var(--red)}#bot .bot-dot.off{background:var(--dim)}
+#bot .bot-x{align-self:flex-start;border:0;background:none;color:var(--dim);cursor:pointer;font:12px/16px var(--mono);padding:0 2px}#bot .bot-x:hover{color:var(--ink)}
+@keyframes botBob{0%,100%{transform:translateY(0)}50%{transform:translateY(-2.4px)}}
+@keyframes botBaton{0%,100%{transform:rotate(0deg)}50%{transform:rotate(-16deg)}}
+@keyframes botBeat{0%,100%{transform:translateY(0) rotate(0deg)}25%{transform:translateY(-4px) rotate(-18deg)}50%{transform:translateY(0) rotate(10deg)}75%{transform:translateY(-4px) rotate(-14deg)}}
+@keyframes botPort{0%,100%{opacity:.78}50%{opacity:1}}
+@keyframes botPop{0%{transform:scale(.82) translateY(4px);opacity:.3}100%{transform:scale(1) translateY(0);opacity:1}}
+@keyframes paradeMove{from{transform:translateX(var(--x0))}to{transform:translateX(var(--x1))}}
+.bot-body{animation:botBob 1.6s ease-in-out infinite}.bot-baton{transform-origin:30px -65px;animation:botBaton 1s ease-in-out infinite}
+.bot-cheer .bot-body{animation:botBeat .8s ease-in-out 3}.bot-port{animation:botPort 2s ease-in-out infinite}.bot-sub-in{animation:botPop .28s ease-out 1}.bot-dim{opacity:.52}
+.egg-parade{animation:paradeMove 5.5s linear 1 forwards}
+@media (prefers-reduced-motion:reduce){.bot-body,.bot-baton,.bot-cheer .bot-body,.bot-port,.bot-sub-in,.egg-parade{animation:none!important;transition:none!important}}
 </style>
 </head>
 <body>
@@ -167,6 +195,7 @@ section[data-folded]{max-height:none!important;overflow:visible}
     <div id="cdiv" role="separator" aria-orientation="vertical" title="drag: column width; double-click: reset"></div>
   </div>
   <div class="col" id="right">
+    <section id="bot" aria-live="off"><div class="bot-row"><div class="bot-stage" id="bot-stage"></div><div class="bot-bub"><div id="bot-say"></div><div class="bot-meta"><span class="bot-dot" id="bot-dot"></span><span id="bot-tag"></span></div></div><button class="bot-x" id="bot-hide" title="hide robot (v)" aria-label="Hide robot reporter">x</button></div></section>
     <section id="spec"></section>
     <section id="env" hidden></section>
     <section id="agents"></section>
@@ -174,13 +203,13 @@ section[data-folded]{max-height:none!important;overflow:visible}
     <section id="calls"></section>
     <section id="msgs"></section>
   </div>
-  <section id="keys"><kbd>&larr;</kbd> <kbd>&rarr;</kbd> candidate &nbsp; <kbd>Home</kbd> first &nbsp; <kbd>End</kbd> follow &nbsp; <kbd>Up</kbd> <kbd>Down</kbd> move the selected row &nbsp; <kbd>Esc</kbd> back out &nbsp; <kbd>r</kbd> ranked &nbsp; <kbd>y</kbd> yield &nbsp; <kbd>p</kbd> brief &nbsp; <kbd>b</kbd> best &nbsp; <kbd>l</kbd> run list (browse) &nbsp; <kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd> or <kbd>Ctrl</kbd>+wheel zoom</section>
+  <section id="keys"><kbd>&larr;</kbd> <kbd>&rarr;</kbd> candidate &nbsp; <kbd>Home</kbd> first &nbsp; <kbd>End</kbd> follow &nbsp; <kbd>Up</kbd> <kbd>Down</kbd> move the selected row &nbsp; <kbd>Esc</kbd> back out &nbsp; <kbd>r</kbd> ranked &nbsp; <kbd>y</kbd> yield &nbsp; <kbd>p</kbd> brief &nbsp; <kbd>b</kbd> best &nbsp; <kbd>v</kbd> robot &nbsp; <kbd>l</kbd> run list (browse) &nbsp; <kbd>+</kbd> <kbd>-</kbd> <kbd>0</kbd> or <kbd>Ctrl</kbd>+wheel zoom</section>
 </main>
 <script>
 "use strict";
 try{ if(localStorage.getItem("rv-theme") === "dark") document.documentElement.dataset.theme = "dark"; }catch(e){}
 const SVGNS = document.getElementById("nsprobe").namespaceURI;
-let abTab = "layout", abGen = 0;
+let abTab = "layout", abGen = 0, perfField = null;      // perfField: the field the performance trend shows (a click on a field row), null = the worst field; page state only
 let S = null, L = null, lensKey = "", gen = 0, sel = null, stripSel, rankOpen = false, rankCur = 0, pngView = false, pinNotes = null;
 let stEtag = null, lastN = null, picked = new Set(), hover = new Set(), fails = 0, offlineSince = null, recvAt = 0, hoverPt = null;
 const cache = {};
@@ -221,7 +250,7 @@ async function poll(){
   if(document.hidden || stopped) return;
   try{
     const r = await fetch(api("/api/state"), {cache: "no-store", headers: stEtag ? {"If-None-Match": stEtag} : {}});
-    if(r.status === 404 && RUN){ gone = stopped = true; renderStatus(); return; }
+    if(r.status === 404 && RUN){ gone = stopped = true; renderStatus(); botTick(); return; }
     if(r.status === 304 && S) fails = 0, offlineSince = null;            // unchanged: keep S and recvAt together, so nowSec() keeps counting from the last answer
     else {
       if(!r.ok) throw new Error(r.status);
@@ -231,19 +260,19 @@ async function poll(){
     changed = false; render();
     if(changed){ const d = $("pill").firstChild; d.classList.add("new"); setTimeout(() => d.classList.remove("new"), 400); }
     if(S.run && S.run.past) stopped = true;                          // a past run does not change: F5 reads it again
-  }catch(e){ if(++fails >= 2 && offlineSince == null) offlineSince = Date.now() / 1000; renderStatus(); }
+  }catch(e){ if(++fails >= 2 && offlineSince == null) offlineSince = Date.now() / 1000; renderStatus(); botTick(); }
 }
 function render(){
-  renderStatus();
+  renderStatus(); botTick();
   if(!S.run) return;
-  block("numbers", [S.now, S.messages[0], S.yield || null], renderNumbers);
+  block("numbers", [S.now, S.messages[0], S.yield || null, S.perf || null], renderNumbers);      // the live run only: a pinned save never changes the status line
   block("strip", [S.candidates, sel, S.live && S.live.mtime, rankOpen], renderStrip, Math.floor(nowSec() / 5));
   block("rank", [S.ranked, rankOpen, rankCur, sel], renderRank);
-  block("trend", [S.trend, S.candidates.map(c => c.id + c.same_as_prev), sel, S.run.started, innerWidth], renderTrend, Math.floor(nowSec() / 3));
+  block("trend", [S.trend, S.candidates.map(c => c.id + c.same_as_prev), sel, S.run.started, innerWidth, S.perf || null, perfField], renderTrend, Math.floor(nowSec() / 3));
   block("agents", S.agents, renderAgents, Math.floor(nowSec()));
   block("lists", [S.calls, S.messages], renderLists);
   ensureLens(); recheckPng();
-  block("spec", sel ? null : (curCand() ? curCand().metrics : null), renderSpec);       // follow mode only: a log row that lands after the lens fetch fills the numbers (a pinned candidate keeps its numbers)
+  block("spec", [sel ? null : (curCand() ? curCand().metrics : null), perfOn() ? [S.now, S.perf, sel, sel && (cand(sel) || {}).metrics] : null], renderSpec, perfOn() ? Math.floor(nowSec() / 15) : undefined);       // follow mode only: a log row that lands after the lens fetch fills the numbers (a pinned candidate keeps its numbers)
   block("notes", [notesFor(), notesCand()], renderNotes);
   block("abtabs", tabsKey(), renderTabs);
   block("env", S.thermal || null, renderEnv);
@@ -291,14 +320,22 @@ function renderNow(t){
 function renderNumbers(){
   const l3 = clear($("l3")), n = S.now;
   const part = (lab, txt, v) => {
-    const s = el("span", v && v.since > 0 ? "stale" : "");
+    const s = el("span", perfDim(v) ? "stale" : "");
     s.append(el("span", "dim", lab + " "), el("span", "num", txt));
     if(v){ s.append(el("span", "tag", "#" + v["seq"])); if(v.since > 0) s.append(el("span", "", " (" + v.since + " edits since)")); }
     return s;
   };
-  l3.append(part("merit", n.merit ? sci(n.merit.v) : "–", n.merit), el("span", "", "  "));
-  if(n.strehl){ const v = n.strehl.v, i = v.indexOf(Math.min(...v)); l3.append(part("Strehl min", f3(v[i]) + " F" + (i + 1), n.strehl)); }
-  else l3.append(part("Strehl", "–", null));
+  const nv = k => n[k] || perfPrior(k, true);      // the engine number, else (MTF run) the newest read from before the load; the status line is always the live run, whatever save is pinned
+  l3.append(part("merit", nv("merit") ? sci(nv("merit").v) : "–", nv("merit")), el("span", "", "  "));
+  const mm = L && L.system && L.system.units === "MM" ? " mm" : "";      // a length unit only for a millimetre file, as the spec panel decides
+  l3.append(part("EFL", nv("efl") ? f3(nv("efl").v) + mm : "–", nv("efl")), el("span", "", "  "), part("F/#", nv("wfno") ? f3(nv("wfno").v) : "–", nv("wfno")), el("span", "", "  "));
+  const strehl = () => { if(n.strehl){ const v = n.strehl.v, i = v.indexOf(Math.min(...v)); return part("Strehl min", f3(v[i]) + " F" + (i + 1), n.strehl); } return part("Strehl", "–", null); };
+  if(perfOn()){      // an MTF run: the lead number is the worst field's MTF; Strehl only when the run has a Strehl read
+    const P = S.perf, lead = P.freqs[0], rd = perfNewest(true), v = rd && rd.f[lead], w = v ? perfWorst(rd, lead) : 0, fl = v ? perfFloor(lead, w, v.length) : null;
+    l3.append(part("MTF " + lead + " worst", v ? f2(v[w]) + " @" + perfLabel(w, v.length, rd) + (fl != null ? ", " + sgn(v[w] - fl) : "") : "–", v ? rd : null));
+    if(n.strehl) l3.append(el("span", "", "  "), strehl());
+  } else l3.append(strehl());
+  if(perfOn() && S.perf.loaded && !(nv("merit") && nv("efl") && nv("wfno") && perfNewest(true))) l3.append(el("span", "dim", "  – = not read on this lens"));      // after a load_design a dash says so; never a read from the lens before
   const gy = latestGauge();
   if(gy){      // the newest ok gauge read; Quick Yield never feeds this line
     const tg = S.yield.target, y = gy.yield, s = el("span", ""), colour = tg == null ? "" : y < tg ? " red" : " grn";
@@ -314,6 +351,7 @@ function renderNumbers(){
 
 /* ---------------- trend */
 function renderTrend(){
+  if(perfOn()) return renderPerfTrend();
   const box = clear($("trend")), tr = S.trend, C = S.candidates, nar = narrow();
   const W = box.clientWidth || 600, H = nar ? 44 : 72, padL = 26, padR = 52, top = 6, bot = 14;
   const t0 = S.run.started || nowSec(), t1 = ended(S.run) ? (S.run.last_call_ts || nowSec()) : nowSec();
@@ -343,24 +381,199 @@ function renderTrend(){
     c.append(sv("title", {}, "Strehl min " + f3(p[1]) + "  #" + p[2] + "  " + hms(p[0]) + (p[3] ? "  (subagent)" : "") + "\non " + p[4]));
     svg.append(c);
   }
-  const groups = [];                                         // save ticks closer than 6 px merge into one
-  C.forEach(c => { const x = X(c.t), g = groups[groups.length - 1]; if(g && x - g.x < 6) g.cs.push(c); else groups.push({x, cs: [c]}); });
-  let lastLab = -1e9;
-  for(const g of groups){
-    const on = g.cs.some(c => c.id === sel), allRep = g.cs.every(c => c.same_as_prev), tk = sv("g", {class: "tk"});
-    tk.append(sv("rect", {x: g.x - 3, y: H - 11, width: 6, height: 9, fill: allRep ? "none" : (on ? "var(--amb2)" : "var(--ink)"), stroke: on ? "var(--amb-ink)" : "var(--ink)", "stroke-width": 1}));
-    if(g.cs.some(c => c.best)) tx(g.x, H - 12, "BEST", "middle", "var(--ink)");
-    else if(g.x - lastLab >= 28){ tx(g.x, H - 12, pad(g.cs[0]["seq"], 3), "middle"); lastLab = g.x; }
-    tk.append(sv("title", {}, g.cs.map(c => tag(c) + " " + c.label + (c.same_as_prev ? " (same lens as before)" : "")).join("\n")));
-    tk.addEventListener("click", () => select(g.cs[0].id));
-    svg.append(tk);
-  }
+  drawSaveTicks(svg, C, X, H, bot, tx);
   tx(padL, H - 1, hm(t0), "start"); tx(W - padR, H - 1, ended(S.run) ? hm(t1) : "now", "end");
   tx(W - padR + 4, top + 8, "Strehl", "start", "var(--accent)", 10);
   if(!tr.strehl.length) box.append(el("div", "dim", "No full-field Strehl read yet."));
   box.append(svg);
 }
 
+function drawSaveTicks(svg, C, X, H, bot, tx){
+  const groups = [];                                         // save ticks closer than 6 px merge into one
+  C.forEach(c => { const x = X(c.t), g = groups[groups.length - 1]; if(g && x - g.x < 6) g.cs.push(c); else groups.push({x, cs: [c]}); });
+  const kept = [], clear28 = x => kept.every(k => Math.abs(x - k) >= 28);      // one spacing for every label; BEST is placed first, so it wins a collision and the neighbour's seq label drops (it stays in the tick's tooltip)
+  const lab = new Map();
+  for(const g of groups) if(g.cs.some(c => c.best) && clear28(g.x)){ kept.push(g.x); lab.set(g, "BEST"); }
+  for(const g of groups) if(!lab.has(g) && !g.cs.some(c => c.best) && clear28(g.x)){ kept.push(g.x); lab.set(g, pad(g.cs[0]["seq"], 3)); }
+  for(const g of groups){
+    const on = g.cs.some(c => c.id === sel), allRep = g.cs.every(c => c.same_as_prev), tk = sv("g", {class: "tk"});
+    tk.append(sv("rect", {x: g.x - 3, y: H - 11, width: 6, height: 9, fill: allRep ? "none" : (on ? "var(--amb2)" : "var(--ink)"), stroke: on ? "var(--amb-ink)" : "var(--ink)", "stroke-width": 1}));
+    if(lab.has(g)) tx(g.x, H - 12, lab.get(g), "middle", lab.get(g) === "BEST" ? "var(--ink)" : undefined);
+    tk.append(sv("title", {}, g.cs.map(c => tag(c) + " " + c.label + (c.same_as_prev ? " (same lens as before)" : "")).join("\n")));
+    tk.addEventListener("click", () => select(g.cs[0].id));
+    svg.append(tk);
+  }
+}
+/* ---------------- performance strip (MTF lead): field rows A, trend B of ONE field, table C in the spec panel */
+const perfOn = () => !!(S && S.perf && S.perf.lead === "mtf");
+const f2 = v => Number(v).toFixed(2), sgn = v => (v < 0 ? "-" : "+") + Math.abs(v).toFixed(2);      // a margin always carries its sign, so a failure is never colour alone
+function perfFloor(key, i, n){      // the floor of field i of an n-field read at a frequency, or null: no target, or the field count is not the target's
+  const t = S.perf.targets, e = t && t.mtf.find(x => x.key === key);
+  if(!e || (t.n != null && t.n !== n)) return null;
+  return Array.isArray(e.floors) ? (e.floors.length === n ? e.floors[i] : null) : e.floors;
+}
+function perfLabel(i, n, rd){      // the field value and its unit: the list in force at the read when the log states one of n fields, else the brief's, else the lens file's, else F<number>
+  const t = S.perf.targets, fi = rd && rd.fields, sy = L && L.system, lf = sy && sy.fields;
+  if(fi && fi.y.length === n){ const ty = fi.type; return sig4(fi.y[i]) + (/^Angle/.test(ty) ? "°" : /ImageHeight$/.test(ty) ? (sy && sy.units && sy.units !== "MM" ? "" : " mm") : ""); }      // as lens_model: an angle in degrees, an image height in the file's length unit, an object height bare
+  if(t && t.fields && t.fields.length === n) return sig4(t.fields[i]) + (t.field_unit ? " " + t.field_unit.split(" ")[0] : "");
+  if(lf && lf.values.length === n) return sig4(lf.values[i]) + (lf.unit === "deg" ? "°" : lf.unit ? " " + lf.unit : "");
+  return "F" + (i + 1);
+}
+function perfWorst(rd, key){      // the field with the lowest margin over its floor (the lowest value with no floor)
+  const v = rd.f[key]; let bi = 0, bm = Infinity;
+  (v || []).forEach((x, i) => { const fl = perfFloor(key, i, v.length), m = fl == null ? x : x - fl; if(m < bm){ bm = m; bi = i; } });
+  return bi;
+}
+const perfNorm = l => l ? {f: l.v, seq: l["seq"], ts: l.ts, since: l.since, lens: l.lens, grid: l.grid, fields: l.fields, before: l.before} : null;
+function perfPrior(k, live){      // round 4, the default (following) view, and the status line (live) at any time: the newest read of a metric from before the last load_design, marked `before` (the load's seq), when the lens in hand has no read of it
+  const p = S.perf && S.perf.prior, x = (live || !sel) && p && (k === "mtf" ? p.mtf : p.now && p.now[k]);
+  return x ? Object.assign({}, x, {before: p.load}) : null;
+}
+const perfDim = x => !!(x && (x.since > 0 || x.before != null));      // an old read is drawn dimmed: edits since, or taken before a load
+const perfNewest = live => perfNorm(S.perf.latest) || perfNorm(perfPrior("mtf", live));      // the newest read of the lens in hand (own or pooled), else the newest read before the load, dimmed; a pinned save never takes the latter
+function perfSel(k){      // a pinned candidate's read of one metric: the newest on any save of the same lens (the server's pool), each with the save it was read on; else its own
+  const c = cand(sel) || {}, pid = c.pooled && c.pooled[k], pc = pid && cand(pid), x = pc ? pc.metrics[k] : (c.metrics && c.metrics[k]);
+  return x ? Object.assign({}, x, {lens: pc ? pid : sel}) : null;
+}
+function perfRead(){      // follow: the newest read; pinned: the read measured on that candidate or on a save of the same lens, if any
+  if(!sel) return perfNewest();
+  const x = perfSel("mtf");
+  return x ? {f: x.v.f, seq: x["seq"], ts: x.ts, since: x.since, lens: x.lens, grid: x.v.grid, fields: x.v.fields} : null;
+}
+function perfPick(i){ perfField = perfField === i ? null : i; render(); }      // a second click on the same row returns to the worst field
+function perfLens(rd){ if(rd.before != null) return "on an earlier lens state (before load #" + rd.before + ")"; const c = rd.lens && cand(rd.lens); return (c ? "on " + tag(c) : "unsaved") + (rd.since > 0 ? ", " + rd.since + " edits since" : ""); }
+
+function perfRows(rd, fi, nar){
+  const P = S.perf, lead = P.freqs[0], keys = nar ? [lead] : P.freqs.slice(0, 2), wrap = el("div", "pf"), v0 = rd && rd.f[lead];
+  if(!v0){ wrap.append(el("div", "dim", rd ? "No " + lead + " lp/mm in this read." : (sel ? "No MTF read on this candidate." : S.perf.loaded ? "–  not read on this lens" : "No MTF read yet."))); return wrap; }
+  const n = v0.length, t = P.targets;
+  const hd = el("div", "pfh", "#" + rd["seq"] + (rd.before != null ? "," : "") + " " + perfLens(rd)), dim = perfDim(rd); hd.title = "the read the rows show"; wrap.append(hd);
+  const head = el("div", "pfr"); head.style.cursor = "default"; head.append(el("span", "pfl0 dim", "field"));
+  if(!nar){ const sp = el("span", "dim"); sp.style.width = "90px"; head.append(sp); }
+  keys.forEach(k => head.append(el("span", "dim", Number(k) + " lp/mm")));
+  wrap.append(head);
+  let idx = [...Array(n).keys()];
+  const mar = i => { const fl = perfFloor(lead, i, n); return fl == null ? v0[i] : v0[i] - fl; };
+  if(n > 6){ idx = idx.slice().sort((a, b) => mar(a) - mar(b)).slice(0, 6); if(!idx.includes(fi)) idx[5] = fi; idx.sort((a, b) => a - b); }
+  for(const i of idx){
+    const r = el("div", "pfr" + (i === fi ? " sel" : "") + (dim ? " stale" : ""));
+    r.onclick = () => perfPick(i); r.title = "F" + (i + 1) + ": click: the trend follows this field; click again for the worst field";
+    r.append(el("span", "pfl0", perfLabel(i, n, rd)));
+    if(!nar){
+      const fl = perfFloor(lead, i, n), v = v0[i], b = sv("svg", {width: 90, height: 12, viewBox: "0 0 90 12"}), X = u => 2 + Math.max(0, Math.min(1, u)) * 86;
+      b.append(sv("line", {x1: 2, x2: 88, y1: 6, y2: 6, stroke: "var(--rule)"}));
+      if(fl != null){ b.append(sv("rect", {x: Math.min(X(fl), X(v)), y: 4, width: Math.abs(X(v) - X(fl)), height: 4, fill: v >= fl ? "var(--green)" : "var(--red)", opacity: 0.5}), sv("line", {x1: X(fl), x2: X(fl), y1: 1, y2: 11, stroke: "var(--ink)"})); }
+      b.append(sv("circle", {cx: X(v), cy: 6, r: 2.8, fill: fl == null ? "var(--accent)" : (v >= fl ? "var(--green)" : "var(--red)")}));
+      r.append(b);
+    }
+    keys.forEach(k => {
+      const vk = rd.f[k], v = vk ? vk[i] : null, fl = vk ? perfFloor(k, i, n) : null;
+      r.append(el("span", "pfv", v == null ? "–" : f2(v)));
+      if(fl != null) r.append(el("span", "pfm " + (v >= fl ? "grn" : "red"), sgn(v - fl)));
+    });
+    wrap.append(r);
+  }
+  if(idx.length < n) wrap.append(el("div", "pfh", "+" + (n - idx.length) + " more fields, all passing or worse than shown"));
+  const tn = t && t.mtf.length && t.n != null ? t.n : null;
+  wrap.append(el("div", "pfh", tn != null && tn !== n ? tn + " floors, " + n + " fields: not compared" : (t && t.mtf.length ? "floors by field order, from bounds.json" : "no targets: raw values")));
+  return wrap;
+}
+
+function renderPerfTrend(){
+  const P = S.perf, box = clear($("trend")), tr = S.trend, C = S.candidates, lead = P.freqs[0], ser = P.series.mtf, RW0 = P.freqs.length > 1 ? 340 : 240, nar = narrow() || (box.clientWidth || 600) < 250 + RW0;      // the strip itself too narrow for the plot (240) and the rows: stack the rows under it, lead frequency only
+  const ref = perfNewest() || (ser.length ? perfNorm(ser[ser.length - 1]) : null);      // the field and the scale come from the newest read in the history, even when no read is current (a load_design just happened)
+  const nL = ref && ref.f[lead] ? ref.f[lead].length : 0;
+  const fi = perfField != null && perfField < nL ? perfField : (ref ? perfWorst(ref, lead) : 0);
+  const useM = !!(ref && nL && perfFloor(lead, fi, nL) != null);      // margin over floor when the newest read has floors to compare with, else raw values
+  const rd = perfRead(), shown = rd && rd.f[lead] ? rd.f[lead].length : nL;
+  const hdr = el("div", "pfh", "MTF " + lead + " lp/mm (" + (P.lead_source === "bounds" ? "bounds.json" : "reads, no targets") + "), " + (useM ? "margin over floor" : "raw value") +
+    ", field " + perfLabel(fi, nL, ref) + (perfField != null && perfField < nL ? " (picked)" : " (worst)"));
+  if(P.targets_err) hdr.append(el("span", "red", "  " + P.targets_err));
+  box.append(hdr);
+  const body = el("div", "pfbody" + (nar ? " nar" : "")), left = el("div", "pfl");
+  const RW = nar ? 0 : RW0;
+  const W = nar ? (box.clientWidth || 600) : Math.max(240, (box.clientWidth || 600) - RW - 10), H = nar ? 86 : 122, padL = 34, padR = 10, top = 6, bot = 40;      // bot: the plot ends 40 px above the bottom, then the save ticks and their labels, then the times on a baseline of their own
+  const lo = useM ? -0.3 : 0, hi = useM ? 0.4 : 1;
+  const t0 = S.run.started || nowSec(), t1 = ended(S.run) ? (S.run.last_call_ts || nowSec()) : nowSec();
+  const X = t => padL + (t - t0) / Math.max(1, t1 - t0) * (W - padL - padR);
+  const Ys = v => top + (hi - Math.max(lo, Math.min(hi, v))) / (hi - lo) * (H - top - bot);
+  const svg = sv("svg", {width: W, height: H, viewBox: "0 0 " + W + " " + H, role: "img", "aria-label": "MTF over time, one field"});
+  const tx = (x, y, s, anchor, col, fs) => svg.append(sv("text", {x, y, "font-size": fs || 9, "text-anchor": anchor || "end", fill: col || "var(--dim)", "font-family": "var(--mono)"}, s));
+  for(const v of (useM ? [lo, 0, hi] : [0, 0.5, 1])){
+    svg.append(sv("line", {x1: padL, x2: W - padR, y1: Ys(v), y2: Ys(v), stroke: "var(--rule)", "stroke-width": 1, "stroke-dasharray": useM && v === 0 ? "2 2" : "none"}));
+    tx(padL - 4, Ys(v) + 3, useM ? (v === 0 ? "0" : sgn(v)) : v.toFixed(1));
+  }
+  if(useM) tx(W - padR, Ys(0) - 2, "floor", "end", "var(--dim)", 8);
+  for(const b of tr.breaks) svg.append(sv("line", {x1: X(b), x2: X(b), y1: top, y2: H - bot, stroke: "var(--rule)", "stroke-dasharray": "2 2"}));
+  for(const m of tr.merit_edits) svg.append(sv("line", {x1: X(m), x2: X(m), y1: H - bot - 4, y2: H - bot, stroke: "var(--dim)"}));
+  const pts = ser.map(e => {
+    const v = e.v[lead]; if(!v || fi >= v.length) return null;
+    const fl = perfFloor(lead, fi, v.length); if(useM && fl == null) return null;      // not compared: no point, not a wrong one
+    return {e, val: v[fi], fl, y: useM ? v[fi] - fl : v[fi]};
+  });
+  let d = "", prev = null;
+  pts.forEach((p, i) => {
+    if(!p){ prev = null; return; }
+    const brk = prev === null || ser[i].seg !== prev; d += (brk ? "M" : "L") + X(p.e.t).toFixed(1) + " " + Ys(p.y).toFixed(1) + " ";
+    if(prev !== null && ser[i].seg !== prev){ tx(X(p.e.t), top + 8, ser[i - 1] ? (ser[i - 1].v[lead] || []).length + ">" + p.e.v[lead].length + " fields" : "", "middle", "var(--dim)", 8); svg.append(sv("line", {x1: X(p.e.t), x2: X(p.e.t), y1: top, y2: H - bot, stroke: "var(--dim)", "stroke-dasharray": "1 3"})); }
+    prev = ser[i].seg;
+  });
+  if(d) svg.append(sv("path", {d, fill: "none", stroke: "var(--ink)", "stroke-width": 1.2, opacity: 0.7}));
+  for(const p of pts){
+    if(!p) continue;
+    const col = useM ? (p.y >= 0 ? "var(--green)" : "var(--red)") : "var(--accent)", x = X(p.e.t), out = p.y < lo || p.y > hi;
+    const c = out ? sv("path", {d: "M" + (x - 3) + " " + (Ys(p.y) - 4) + " L" + (x + 3) + " " + (Ys(p.y) - 4) + " L" + x + " " + Ys(p.y) + " Z", fill: col, stroke: col})      // beyond the axis: a small arrow on its edge, the value in the tooltip
+      : sv("circle", {cx: x, cy: Ys(p.y), r: 2.6, fill: p.e.lens ? col : "none", stroke: col, "stroke-width": 1});
+    c.append(sv("title", {}, "#" + p.e["seq"] + "  " + hms(p.e.t) + "  field " + perfLabel(fi, p.e.v[lead].length, p.e) + "  " + f2(p.val) + (p.fl != null ? " vs " + f2(p.fl) + " (" + sgn(p.y) + ")" : "") +
+      (p.e.grid ? "  grid " + p.e.grid : "") + (p.e.low ? "  (sampling too low)" : "") + "\n" + (p.e.lens && cand(p.e.lens) ? "on " + tag(cand(p.e.lens)) : "unsaved lens")));
+    svg.append(c);
+    if(p.e.low) tx(x + 4, Ys(p.y) - 3, "?", "start", col, 9);
+  }
+  drawSaveTicks(svg, C, X, H - 14, bot, tx);
+  tx(padL, H - 1, hm(t0), "start"); tx(W - padR, H - 1, ended(S.run) ? hm(t1) : "now", "end");
+  left.append(svg);
+  if(!pts.some(Boolean)) left.append(el("div", "dim", "No MTF read yet."));
+  body.append(left, perfRows(rd, fi, nar));
+  box.append(body);
+}
+
+function perfTable(bx){      // table C: the lead numbers and the other metrics against their targets, each with its read, age and lens
+  const P = S.perf, t = P.targets || {}, N = S.now, rd = perfRead(), tbl = el("table", "perfc"), ld = !sel && !!P.loaded;      // ld: a load_design happened, so a metric with no read on the loaded lens still gets its line, with a dash
+  const get = k => sel ? perfSel(k) : (N[k] || perfPrior(k));      // follow: the lens in hand's own or pooled read, else the newest before the load (dimmed)
+  const mm = L && L.system && L.system.units === "MM" ? " mm" : "";
+  const th = el("tr"); ["", "value", "target", "margin", "read", "lens", ""].forEach(h => th.append(el("th", "", h))); tbl.append(th);
+  const line = (name, val, tgt, mg, src, note, fmt) => {
+    const tr = el("tr", perfDim(src) ? "stale" : "");
+    tr.append(el("td", "k", name), el("td", "num", val == null ? "–" : val), el("td", "num dim", tgt == null ? "–" : tgt));
+    tr.append(el("td", "num " + (mg == null ? "" : mg >= 0 ? "grn" : "red"), mg == null ? "" : (mg < 0 ? "-" : "+") + Math.abs(mg).toFixed(fmt || 2)));
+    if(src && src["seq"] != null){ const a = Date.parse(src.ts) / 1000; tr.append(el("td", "num", "#" + src["seq"] + (isNaN(a) ? "" : "  " + age(nowSec() - a))), el("td", "", perfLens(src))); }
+    else tr.append(el("td", "dim", ld ? "–" : "no read yet"), el("td", ""));
+    tr.append(el("td", "dim", note || (src && src.before != null ? "before load #" + src.before : !src && ld ? "not read on this lens" : ""))); tbl.append(tr);
+  };
+  for(const k of P.freqs){
+    const v = rd && rd.f[k];
+    if(!v){ if(ld || (t.mtf && t.mtf.some(e => e.key === k))) line("MTF " + Number(k) + " worst", null, null, null, null); continue; }
+    const w = perfWorst(rd, k), fl = perfFloor(k, w, v.length);
+    line("MTF " + Number(k) + " worst", f2(v[w]) + " @" + perfLabel(w, v.length, rd), fl != null ? ">= " + f2(fl) : null, fl != null ? v[w] - fl : null, rd, rd.grid ? "grid " + rd.grid : "");
+  }
+  const sp = get("spot");
+  if(sp) line("spot RMS max", sp.v.max.toFixed(1) + " um F" + sp.v.field, null, null, sp); else if(ld) line("spot RMS max", null, null, null, null);
+  const wl = t.wavelength_um;
+  const withWave = (name, d, tgt, valTxt, mgFn, kind, fmt) => {
+    if(!d && tgt == null && !ld) return;
+    if(!d){ line(name, null, tgt != null ? kind + tgt : null, null, null); return; }
+    const nm = d.v.nm, ok = wl == null || (nm != null && Math.abs(nm - wl * 1000) <= 1);
+    const note = nm == null ? (wl != null ? "wavelength unknown" : "") : ok ? (d.v.assumed ? "~" : "") + Math.round(nm) + " nm" : "at " + Math.round(nm) + " nm, target is at " + Math.round(wl * 1000) + " nm";
+    line(name, valTxt(d.v), tgt != null ? kind + tgt : null, tgt != null && ok ? mgFn(d.v, tgt) : null, d, note, fmt);
+  };
+  withWave("distortion max", get("dist"), t.distortion_max_pct, v => v.max.toFixed(2) + " %", (v, g) => g - v.max, "<= ");
+  withWave("rel. illum. min", get("ri"), t.relative_illumination_min, v => f3(v.min), (v, g) => v.min - g, ">= ", 3);
+  const ef = get("efl"), wf = get("wfno"), me = get("merit");
+  if(ef) line("EFL", f3(ef.v) + mm, null, null, ef); else if(ld) line("EFL", null, null, null, null);
+  if(wf) line("F/#", f3(wf.v), null, null, wf); else if(ld) line("F/#", null, null, null, null);
+  if(me) line("merit", sci(me.v), null, null, me); else if(ld) line("merit", null, null, null, null);
+  bx.append(tbl);
+}
 /* ---------------- strip + ranked */
 function renderStrip(){
   const box = clear($("chips")), C = S.candidates;
@@ -418,6 +631,7 @@ function renderRank(){
 }
 function pinRank(i){ const r = S.ranked[i]; rankOpen = false; select(r.id); }
 function select(id){
+  eggStop();
   sel = id; if(abTab !== "yield" && abTab !== "brief") abTab = "layout"; pngView = false; pngErr = null; view = null; rankOpen = false; lensKey = "";
   pinNotes = id ? {n: S.notes, u: S.now.unanswered} : null;
   ["strip", "rank", "trend", "notes"].forEach(k => delete cache[k]);
@@ -502,7 +716,8 @@ function setHover(set, text){
 }
 function clearBox(){ Array.from(box.querySelectorAll("svg,div.msgbox")).forEach(n => n.remove()); }
 function drawBox(){
-  clearBox();
+  clearBox(); lensSvg = null;
+  if(egg && (pngView || !L || !L.sketch || !L.sketch.drawable)) eggStop();
   $("scale").hidden = true;      // shown again only by a drawn sketch
   const hint = $("zoomhint");
   if(!L){ return; }
@@ -572,7 +787,7 @@ function drawBox(){
   for(const f of K.profiles) hit(path(f.pts), String(f.surf), "path", {});
   if(K.stop) for(const b of K.stop.bars) hit(null, String(K.stop.surf), "line", {x1: K.stop.z, x2: K.stop.z, y1: -b[0], y2: -b[1]});
   hit(null, String(K.image.surf), "line", {x1: K.image.z, x2: K.image.z, y1: -K.image.h, y2: K.image.h});
-  box.append(svg); hint.textContent = zoomText(); paintScale(K);
+  box.append(svg); lensSvg = svg; eggKeep(); hint.textContent = zoomText(); paintScale(K);
   const rc = $("raycap");
   rc.textContent = K.caption || "";
   rc.title = R && R.ok ? "paraxial EFL " + R.ray_check.efl.toFixed(6) + "  entrance pupil " + R.ray_check.epp.toFixed(6) + "\n" + Object.entries(R.glass_used).map(e => e[0] + ": " + e[1]).join("\n") : "";
@@ -771,6 +986,7 @@ function renderTabs(){
   const yv = abTab === "yield", bv = abTab === "brief", fig = rv && !yv && !bv && abTab !== "layout" ? abTab : null, drawn = yv || bv || !!fig;
   const wasHidden = $("box").hidden;
   $("box").hidden = drawn; $("sketchnote").hidden = drawn; av.hidden = !drawn;
+  if(drawn) eggStop();      // a figure, yield or brief tab hides the sketch, and the parade with it
   if(wasHidden && !drawn){ view = null; drawBox(); }      // back to the sketch: size it now, a hidden box has no width
   if(!rv && !hasY && !hasB && !grey) return;
   const tabBtn = (k, label) => {
@@ -1001,7 +1217,9 @@ function renderSpec(){
   const stopTxt = (sy.stop == null ? "–" : "S" + sy.stop) + ", " + dv.n_surf + " surf, " + dv.n_var + " var";          // no STOP: a dash, never "Snull"
   const ap = sy.aperture, efl = M && M.efl, wf = M && M.wfno, U = sy.units === "MM" ? " mm" : "";      // a length unit only for a millimetre file
   row(k(ap ? ap.label : "Aperture"), ap && ap.value != null ? val(f3(ap.value) + (ap.unit ? " " + ap.unit : ""), "zmx") : el("td", "", "see file"), k("Track"), dv.folded || dv.track == null ? val("folded", "calc") : val(f3(dv.track) + U, "calc"));
-  if(M){
+  if(M && perfOn()){      // table C carries EFL and F/# on an MTF run: one row keeps WD and NA
+    row(k("WD"), val(Number(dv.wd).toFixed(4) + U, "zmx (last gap)"), k("NA"), val(wf ? "~" + f3(1 / (2 * wf.v)) : null, wf && "calc", wf));
+  } else if(M){
     row(k("EFL"), val(efl ? f3(efl.v) + U : null, efl && "#" + efl["seq"], efl), k("WD"), val(Number(dv.wd).toFixed(4) + U, "zmx (last gap)"));
     row(k("F/#"), val(wf ? f3(wf.v) : null, wf && "#" + wf["seq"], wf), k("NA"), val(wf ? "~" + f3(1 / (2 * wf.v)) : null, wf && "calc", wf));
   } else {
@@ -1009,15 +1227,16 @@ function renderSpec(){
   }
   const fr = wide(el("td", "num")); fr.append(document.createTextNode(sy.fields.type + " Y  " + sy.fields.values.map(sig4).join("  ") + (sy.fields.short ? " ?" : "") + (sy.fields.unit ? " " + sy.fields.unit : "") + (sy.fields.x ? "   X " + sy.fields.x.map(sig4).join("  ") : ""))); fr.append(el("span", "tag", "zmx")); row(k("Field"), fr);
   const wr = wide(el("td", "num")); wr.append(document.createTextNode(sy.waves.map(w => w.um.toFixed(4) + (w.primary ? "*" : "")).join("  ") + " um")); wr.append(el("span", "tag", "zmx")); row(k("Wave"), wr);
-  if(M){
+  if(M){      // on an MTF run table C (below) replaces the merit row and the Strehl row unless the candidate has a Strehl read; the Stop cell stays
     const sr = wide(el("td", "num")), sm = M.strehl;
     if(sm){ const v = sm.v, mi = v.indexOf(Math.min(...v)), w = el("span", "");
       v.forEach((x, i) => { if(i) w.append(document.createTextNode("  ")); w.append(el("span", i === mi ? "box" : "", f3(x))); });
       w.append(document.createTextNode("  min F" + (mi + 1))); sr.append(w); sr.append(el("span", "tag", "#" + sm["seq"])); }
     else { const s = el("span", "dim", "–"); s.title = "not measured on this lens"; sr.append(s); }
-    row(k("Strehl"), sr);
-    row(k("merit"), val(M.merit ? sci(M.merit.v) : null, M.merit && "#" + M.merit["seq"], M.merit), k("Stop"), el("td", "num", stopTxt));
-  } else { const e = wide(el("td", "dim", "engine numbers: see status line")); row(k("EFL, F/#, Strehl, merit"), e); }
+    if(!perfOn() || sm) row(k("Strehl"), sr);
+    row(k(perfOn() ? "" : "merit"), perfOn() ? el("td", "") : val(M.merit ? sci(M.merit.v) : null, M.merit && "#" + M.merit["seq"], M.merit), k("Stop"), el("td", "num", stopTxt));      // merit is a table C row on an MTF run
+  } else if(!perfOn()){ const e = wide(el("td", "dim", "engine numbers: see status line")); row(k("EFL, F/#, Strehl, merit"), e); }
+  if(perfOn()) perfTable(bx);
   bx.append(el("div", "foot", "zmx = read from the lens file   calc = viewer arithmetic   #n = tool-log row (this save only)"));
   secUI("spec", null);
 }
@@ -1204,13 +1423,264 @@ function listKey(e){
   e.preventDefault(); renderList(); if(cur_el && k !== "Escape") cur_el.scrollIntoView({block: "nearest"});
 }
 
+/* ---------------- robot reporter (0.2.9): one dock, one line from S, never over the telemetry */
+const BOT_TEAM = {"vision-reviewer": ["vision", "Layout reviewer"], "aberration-reviewer": ["aberration", "Aberration reviewer"], "colour-reader": ["colour", "Colour reader"], "tolerance-analyst": ["tolerance", "Tolerance analyst"]};      // the ONLY place a subagent type gets a robot: delete an entry and that robot, and only that one, is gone (the bubble then names the type in text)
+const botHas = type => Object.prototype.hasOwnProperty.call(BOT_TEAM, type);
+const botKey = type => (botHas(type) ? BOT_TEAM[type][0] : null);
+const botRole = type => (botHas(type) ? BOT_TEAM[type][1] : String(type || "subagent"));
+const BOT_COL = {main: "var(--bot-ink)"};      // colours and the collar stripes come from BOT_TEAM too: a deleted entry leaves no trace
+for(const e of Object.values(BOT_TEAM)) BOT_COL[e[0]] = "var(--bot-" + e[0] + ")";
+const BOT_STRIPE = Object.values(BOT_TEAM).map(e => "var(--bot-" + e[0] + ")");
+function botLimb(g, x0, y0, th1, th2){
+  const l1 = 14, l2 = 13, ex = x0 + l1 * Math.sin(th1), ey = y0 + l1 * Math.cos(th1), hx = ex + l2 * Math.sin(th2), hy = ey + l2 * Math.cos(th2);
+  g.append(sv("path", {d: "M" + x0.toFixed(1) + " " + y0.toFixed(1) + " L" + ex.toFixed(1) + " " + ey.toFixed(1) + " L" + hx.toFixed(1) + " " + hy.toFixed(1), fill: "none", stroke: "var(--bot-limb)", "stroke-width": 5, "stroke-linecap": "round", "stroke-linejoin": "round"}));
+  g.append(sv("circle", {cx: hx, cy: hy, r: 4.2, fill: "var(--bot-limb)"}), sv("circle", {cx: hx, cy: hy, r: 1.5, fill: "var(--bot-ink2)"}));
+  return [hx, hy];
+}
+function botNote(g, x, y){
+  const nx = x - 2, ny = y - 10;
+  g.append(sv("rect", {x: nx - 10, y: ny - 7.5, width: 20, height: 15, rx: 2, fill: "var(--bot-card)", stroke: "var(--bot-limb)", "stroke-width": 2}),
+    sv("line", {x1: nx - 6.5, y1: ny - 3, x2: nx + 4.5, y2: ny - 3, stroke: "var(--bot-ink2)", "stroke-width": 1.6}),
+    sv("line", {x1: nx - 6.5, y1: ny + 0.5, x2: nx + 1.5, y2: ny + 0.5, stroke: "var(--bot-ink2)", "stroke-width": 1.6}),
+    sv("polyline", {points: (nx + 2) + "," + (ny + 3.5) + " " + (nx + 4) + "," + (ny + 5.2) + " " + (nx + 7.5) + "," + (ny + 1), fill: "none", stroke: "var(--bot-acc)", "stroke-width": 2.2, "stroke-linecap": "round"}));
+}
+function drawBot(key, pose, opts){      // a <g> for "main" or a team key of BOT_TEAM; any other key draws nothing (null)
+  if(!Object.prototype.hasOwnProperty.call(BOT_COL, key)) return null;
+  const o = Object.assign({carry: null, dim: false, blink: false, animate: true}, opts), main = key === "main", col = BOT_COL[key];
+  pose = pose || "idle";
+  const root = sv("g", {class: (pose === "cheer" ? "bot-cheer " : "") + (o.dim ? "bot-dim" : "")});
+  root.append(sv("ellipse", {cx: pose === "run" ? 8 : 0, cy: 10, rx: main ? 27 : 23, ry: 3.5, fill: "var(--bot-shadow)"}));
+  if(pose === "run") for(const [y, ln] of [[-78, 22], [-52, 28], [-30, 18]]) root.append(sv("line", {x1: -50, y1: y, x2: -50 - ln, y2: y, stroke: "var(--bot-ink2)", "stroke-width": 2.4, "stroke-linecap": "round"}));
+  const bw = sv("g", {class: o.animate && pose !== "run" ? "bot-body" : ""});
+  if(pose === "run") bw.setAttribute("transform", "rotate(16 0 -55)");
+  if(pose === "pop") bw.setAttribute("transform", "translate(0 -5) scale(0.94 1.07)");
+  if(pose === "pop" || pose === "cheer") for(const a of [-0.55, 0, 0.55]){ const ux = Math.sin(a), uy = -Math.cos(a); bw.append(sv("line", {x1: (34 * ux).toFixed(1), y1: (-92 + 34 * uy).toFixed(1), x2: (44 * ux).toFixed(1), y2: (-92 + 44 * uy).toFixed(1), stroke: "var(--bot-ink2)", "stroke-width": 2.6, "stroke-linecap": "round"})); }
+  const ew = main ? 10 : 8.5;
+  bw.append(sv("polygon", {points: (-ew * .7) + ",-21 " + (ew * .7) + ",-21 " + (ew * 1.15) + ",-7 " + (-ew * 1.15) + ",-7", fill: "var(--bot-cone)"}),
+    sv("rect", {x: -ew, y: -28.5, width: ew * 2, height: 6, rx: 2, fill: "var(--bot-limb)"}),
+    sv("ellipse", {cx: 0, cy: -22.2, rx: ew * .72, ry: 2.8, fill: "var(--bot-glass-hi)", stroke: "var(--bot-limb)", "stroke-width": 1.6}));
+  let armL = [-0.24, -0.1], armR = [0.24, 0.1];
+  if(pose === "pop"){ armL = [-2.35, -2.75]; armR = [2.35, 2.75]; } else if(pose === "cheer"){ armL = [-2.6, -3.0]; armR = [2.6, 3.0]; } else if(pose === "run"){ armL = [-0.8, -1.1]; armR = [-0.55, -0.85]; }
+  if(pose === "idle"){ if(main){ armR = [2.15, 2.65]; armL = [-1.15, -1.75]; } else if(key === "vision") armR = [2.15, 2.95]; else if(key === "tolerance") armR = [1.25, 1.9]; }
+  if(pose === "run"){ if(main) armR = [1.55, 2.05]; else if(key === "vision") armR = [1.95, 2.7]; else if(key === "tolerance") armR = [1.35, 2.0]; }
+  if(o.carry === "note") armL = [-1.65, -2.45];
+  if(key === "colour" && (pose === "pop" || pose === "cheer")) armR = [1.9, 2.5];
+  const tw = main ? 19 : 16.5;
+  bw.append(sv("rect", {x: -tw, y: -62, width: tw * 2, height: 36, rx: 3.5, fill: col, stroke: main ? "var(--bot-outline)" : "none", "stroke-width": 1.6}));
+  if(main){ const sw = (2 * (tw - 3)) / BOT_STRIPE.length; BOT_STRIPE.forEach((c, i) => bw.append(sv("rect", {x: (-tw + 3 + i * sw).toFixed(1), y: -60.5, width: (sw + 0.3).toFixed(1), height: 6, fill: c}))); }
+  const pr = main ? 9.5 : 7.5;
+  bw.append(sv("circle", {cx: 0, cy: -44, r: pr + 2.2, fill: main ? "var(--bot-ink2)" : "rgba(0,0,0,.28)"}), sv("circle", {cx: 0, cy: -44, r: pr, fill: "var(--bot-glass)", class: o.animate ? "bot-port" : ""}),
+    sv("path", {d: "M" + (-pr * .55) + " " + (-44 - pr * .2) + " A" + (pr * .6) + " " + (pr * .6) + " 0 0 1 " + (-pr * .15) + " " + (-44 - pr * .6) + " L0 -44 Z", fill: "var(--bot-glass-hi)"}));
+  for(const [sx, sy] of [[-tw + 3.5, -58.5], [tw - 3.5, -58.5], [tw - 3.5, -29.5]]) bw.append(sv("circle", {cx: sx, cy: sy, r: 1.7, fill: main ? "var(--bot-ink2)" : "rgba(0,0,0,.32)"}));
+  bw.append(sv("line", {x1: 0, y1: -62, x2: 0, y2: -67, stroke: "var(--bot-limb)", "stroke-width": 6}));
+  const hl = botLimb(bw, -16.5, -55, armL[0], armL[1]);
+  const eyes = (xs, y, w, h) => { for(const x of xs){ if(o.blink) bw.append(sv("line", {x1: x - w * .7, y1: y, x2: x + w * .7, y2: y, stroke: "#181816", "stroke-width": 2.4, "stroke-linecap": "round"})); else bw.append(sv("rect", {x: x - w / 2, y: y - h / 2, width: w, height: h, rx: w / 2, fill: "#181816"})); } };
+  const ears = (hw, y0, y1) => { for(const s of [-1, 1]) bw.append(sv("rect", {x: s < 0 ? -hw - 3.5 : hw, y: y0, width: 3.5, height: y1 - y0, rx: 1.2, fill: main ? "var(--bot-ink2)" : col, opacity: main ? 1 : 0.72})); };
+  if(main){
+    ears(20, -87, -77);
+    bw.append(sv("rect", {x: -20, y: -100, width: 40, height: 34, rx: 8, fill: col, stroke: "var(--bot-outline)", "stroke-width": 1.6}), sv("rect", {x: -15.5, y: -91, width: 31, height: 16, rx: 7.5, fill: "var(--bot-glass)"}));
+    eyes([-6, 6], -83, 3.8, 8.5);
+    bw.append(sv("line", {x1: 0, y1: -100, x2: 2, y2: -109, stroke: "var(--bot-limb)", "stroke-width": 2.8, "stroke-linecap": "round"}), sv("circle", {cx: 2, cy: -110.5, r: 3, fill: "var(--bot-limb)"}));
+  } else if(key === "vision"){
+    ears(17, -87, -79);
+    bw.append(sv("circle", {cx: 0, cy: -83, r: 17.5, fill: col}), sv("ellipse", {cx: 0, cy: -83, rx: 12.5, ry: o.blink ? 2.5 : 12.5, fill: "var(--bot-glass)"}));
+    if(!o.blink) bw.append(sv("circle", {cx: 1.5, cy: -83, r: 5.8, fill: "#181816"}), sv("circle", {cx: 3.7, cy: -85.2, r: 1.6, fill: "var(--bot-glass-hi)"}));
+    bw.append(sv("rect", {x: -7, y: -103, width: 14, height: 4.5, rx: 1.5, fill: col, opacity: 0.75}));
+  } else if(key === "aberration"){
+    for(const s of [-1, 1]) bw.append(sv("line", {x1: s * 10, y1: -97, x2: s * 20, y2: -109, stroke: "var(--bot-limb)", "stroke-width": 2.4}), sv("circle", {cx: s * 20, cy: -109, r: 2.6, fill: "var(--bot-limb)"}));
+    bw.append(sv("rect", {x: -27, y: -98, width: 54, height: 32, rx: 5, fill: col}), sv("rect", {x: -22.5, y: -93.5, width: 45, height: 23, rx: 3, fill: "var(--bot-glass)"}));
+    eyes([-7.5, 7.5], -87, 3.2, 6);
+    bw.append(sv("line", {x1: -18, y1: -77.5, x2: 18, y2: -77.5, stroke: "var(--bot-ink2)", "stroke-width": 1.3}), sv("line", {x1: 0, y1: -82, x2: 0, y2: -73, stroke: "var(--bot-ink2)", "stroke-width": 1.3}),
+      sv("path", {d: "M-17 -73.5 C-9 -82, 9 -73, 17 -81.5", fill: "none", stroke: "var(--bot-acc)", "stroke-width": 2.6, "stroke-linecap": "round"}));
+  } else if(key === "colour"){
+    bw.append(sv("path", {d: "M0 -103 Q17 -83 0 -63 Q-17 -83 0 -103 Z", fill: "var(--bot-glass)", stroke: col, "stroke-width": 4.2}));
+    eyes([-4.5, 4.5], -84, 2.8, 6.5);
+  } else if(key === "tolerance"){
+    ears(17, -87, -79);
+    const pts = []; for(let a = 0; a < 360; a += 60) pts.push((20.5 * Math.cos(a * Math.PI / 180)).toFixed(1) + "," + (-83 + 17.6 * Math.sin(a * Math.PI / 180)).toFixed(1));
+    bw.append(sv("polygon", {points: pts.join(" "), fill: col}), sv("rect", {x: -13, y: -88.5, width: 26, height: 12, rx: 5.5, fill: "var(--bot-glass)"}));
+    eyes([-5, 5], -82.5, 3.2, 7);
+    bw.append(sv("line", {x1: -9, y1: -100, x2: -9, y2: -115, stroke: "var(--bot-limb)", "stroke-width": 2.4}), sv("polygon", {points: "-9,-115 5,-110.5 -9,-106", fill: "var(--bot-acc)"}));
+  }
+  const hr = botLimb(bw, 16.5, -55, armR[0], armR[1]);
+  if(main){
+    const bg = sv("g", {class: o.animate ? "bot-baton" : ""}), th = armR[1] + 0.15, ux = Math.sin(th), uy = Math.cos(th), mx = hr[0] + 17 * ux, my = hr[1] + 17 * uy;
+    bg.append(sv("line", {x1: hr[0], y1: hr[1], x2: mx, y2: my, stroke: "var(--bot-limb)", "stroke-width": 2.6, "stroke-linecap": "round"}), sv("line", {x1: mx, y1: my, x2: hr[0] + 25 * ux, y2: hr[1] + 25 * uy, stroke: "var(--bot-acc)", "stroke-width": 3.4, "stroke-linecap": "round"}));
+    bw.append(bg);
+  } else if(key === "vision"){
+    const cx = hr[0] + 3, cy = hr[1] - 2.5, rad = 15.5;
+    bw.append(sv("path", {d: "M" + (cx + rad) + " " + cy + " A" + rad + " " + rad + " 0 0 0 " + (cx - rad) + " " + cy + " Z", fill: "var(--bot-card)", stroke: "var(--bot-limb)", "stroke-width": 2.2}), sv("line", {x1: cx, y1: cy, x2: cx + 9, y2: cy - 11, stroke: "var(--bot-acc)", "stroke-width": 2.4, "stroke-linecap": "round"}), sv("circle", {cx, cy, r: 2.2, fill: "var(--bot-limb)"}));
+  } else if(key === "colour"){
+    [[33, "var(--bot-spec-b)"], [42, "var(--bot-spec-g)"], [51, "var(--bot-acc)"]].forEach(([fx, fc]) => {
+      bw.append(sv("line", {x1: 7, y1: -96, x2: fx, y2: -83, stroke: fc, "stroke-width": 1.8}), sv("line", {x1: 7, y1: -70, x2: fx, y2: -83, stroke: fc, "stroke-width": 1.8}), sv("circle", {cx: fx, cy: -83, r: 3.3, fill: fc}));
+    });
+  } else if(key === "tolerance"){
+    const lx = hr[0] + 2, ly = hr[1] - 18, lens = (dx, dy, w) => "M" + (lx + dx) + " " + (ly + dy - 14) + " Q" + (lx + dx + w) + " " + (ly + dy) + " " + (lx + dx) + " " + (ly + dy + 14) + " Q" + (lx + dx - w) + " " + (ly + dy) + " " + (lx + dx) + " " + (ly + dy - 14) + " Z";
+    bw.append(sv("line", {x1: hr[0], y1: hr[1], x2: lx, y2: ly + 15, stroke: "var(--bot-limb)", "stroke-width": 3}));
+    for(const [dx, dy, rot] of [[-7, -2.5, -5], [7, 2, 5]]) bw.append(sv("path", {d: lens(dx, dy, 8), fill: "var(--bot-cone)", stroke: "var(--bot-ink2)", "stroke-width": 1.5, transform: "rotate(" + rot + " " + (lx + dx) + " " + (ly + dy) + ")"}));
+    bw.append(sv("path", {d: lens(0, 0, 8.5), fill: "var(--bot-glass)", stroke: "var(--bot-limb)", "stroke-width": 2.4}));
+  }
+  if(o.carry === "note") botNote(bw, hl[0], hl[1]);
+  root.append(bw);
+  return root;
+}
+function botSvg(key, size, pose, opts){ const g = drawBot(key, pose, opts); if(!g) return null; const s = sv("svg", {width: size, height: size, viewBox: "-68 -130 148 148", "aria-hidden": "true"}); s.append(g); return s; }
+
+/* the phrase table: every line states only what S shows. prio is the state's rank (1 wins); a branch is a key of its own, wording is chosen inside a branch */
+const BOT_SAY = {
+  offline: {prio: 1, tag: "offline", lines: ["Viewer offline since {hms}.", "No answer from the viewer since {hms}."]},
+  waiting: {prio: 1, tag: "waiting", lines: ["Waiting for a run to start.", "No run loaded yet."]},
+  ended: {prio: 2, tag: "finished", lines: ["Run complete in {wall}. BEST is {best}.", "Run complete in {wall}, {n} saves.", "Session ended ({n} saves)."]},
+  past: {prio: 2, tag: "ended", lines: ["Session ended ({n} saves).", "Ended with no result after {wall}."]},
+  idle: {prio: 3, tag: "idle", lines: ["No activity for {min} min.", "Bench quiet for {min} min.", "No call or transcript change for {min} min."]},
+  refused: {prio: 4, tag: "refused", lines: ["{n} of the last 20 calls refused.", "#{seq} {tool}: {status}{fam}."]},
+  best: {prio: 5, tag: "new BEST", lines: ["New BEST: {tag}.", "{tag} promoted to BEST."]},
+  save: {prio: 6, tag: "saved", lines: ["Saved {tag} ({verdict}).", "Checkpoint {tag} written."]},
+  yield: {prio: 7, tag: "gauge", lines: ["Gauge yield {y} against target {tgt}: {rel}.", "Gauge yield {y}, target {tgt}, {rel}."]},
+  yieldnt: {prio: 7, tag: "gauge", lines: ["Gauge yield {y} (#{seq}).", "Gauge read #{seq}: yield {y}."]},
+  sub: {prio: 8, tag: "subagent", lines: ["{role} running ({mmss}).", "Delegated to {role}.", "{role}: last call {lastTool}.", "{role} running: “{desc}”."]},
+  optdown: {prio: 9, tag: "optimize", lines: ["Optimizing: merit down {pct}% over {k} readings.", "Merit improving ({merit})."]},
+  optstall: {prio: 9, tag: "optimize", lines: ["Optimizer stalled around {merit}.", "Merit flat near {merit} over {k} readings."]},
+  optplain: {prio: 9, tag: "optimize", lines: ["Optimize {opState}."]},
+  tool: {prio: 10, tag: "tool", lines: ["Running {tool} ({age}).", "{tool} in progress ({age})."]},
+  mtf: {prio: 11, tag: "MTF", lines: ["MTF {freq} lp/mm short by {absMargin} at {field}.", "Worst field {field} sits {absMargin} under floor."]},
+  think: {prio: 12, tag: "thinking", lines: ["Thinking ({age} since last call).", "No call for {age}; {nUnans} findings open.", "Working from {base} ({age} since last call)."]},
+  thinkfirst: {prio: 12, tag: "thinking", lines: ["Thinking; no call yet."]}
+};
+const BOT_DWELL = 8, BOT_PREEMPT = 8, BOT_BEAT = 2.4;
+const bot = {best: undefined, bestAt: null, cur: null, shown: null, sig: null};
+let botOn = true;
+const botTs = v => { const x = typeof v === "number" ? v : Date.parse(v) / 1000; return isFinite(x) ? x : null; };
+const age5 = s => age(Math.round(Math.max(0, s) / 5) * 5), mmss5 = s => mmss(Math.round(Math.max(0, s) / 5) * 5);      // elapsed times move in 5 s steps, so a line holds still
+const botHash = s => { let h = 5381; for(let i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) % 2147483647; return h; };
+function botFill(tpl, args){ let ok = true; const s = tpl.replace(/\{(\w+)\}/g, (m, k) => { if(args[k] == null){ ok = false; return ""; } return String(args[k]); }); return ok ? s : null; }
+function botText(st){      // the wording variant is fixed by the state key and the last call's seq: the same S never swaps it
+  const lc = S && S.now && S.now.last_call, ok = BOT_SAY[st.key].lines.map(l => botFill(l, st.args)).filter(x => x != null);
+  return ok.length ? ok[(botHash(st.key) + ((lc && lc["seq"]) || 0)) % ok.length] : null;
+}
+function botState(){      // the first state that holds, in priority order; thinking is the default
+  const t = nowSec(), mk = (key, args, x) => Object.assign({key, prio: BOT_SAY[key].prio, args, pose: "idle", sub: null, dot: ""}, x);
+  if(offlineSince != null) return mk("offline", {hms: hms(offlineSince)}, {dim: true, animate: false, dot: "err"});
+  if(!S || !S.run || gone) return mk("waiting", {}, {dim: true, animate: false, dot: "off"});
+  const r = S.run, n = S.now || {}, A = S.agents || [], C = cands(), lc = n.last_call, lcT = lc ? botTs(lc.ts) : null, bc = C.find(c => c.best), act = Math.max(r.last_call_ts || 0, r.transcript_mtime || 0, r.sub_mtime || 0);
+  if(r.finished){
+    const w = mmss(r.wall_s != null ? r.wall_s : (r.last_call_ts || 0) - (r.started || 0));
+    return mk("ended", {wall: w, best: bc ? tag(bc) : null, n: C.length}, {carry: bc ? "note" : null, dot: "off"});
+  }
+  if(r.past) return mk("past", {n: C.length, wall: mmss((r.last_call_ts || 0) - (r.started || 0))}, {dot: "off"});
+  if(t - act >= r.idle_s) return mk("idle", {min: Math.floor((t - act) / 60)}, {blink: true, dim: true, dot: "warn"});
+  if((lc && lc.status !== "ok" && lcT != null && t - lcT < 15) || n.refused_in_20 >= 3)
+    return mk("refused", {n: n.refused_in_20 >= 3 ? n.refused_in_20 : null, seq: lc && lc["seq"], tool: lc && lc.tool, status: lc && lc.status !== "ok" ? lc.status : null, fam: lc && lc.family ? " (" + lc.family + ")" : ""}, {dot: "err"});
+  const now = Date.now() / 1000, bb = bc && bot.bestAt != null && now - bot.bestAt < 10;
+  if(bb) return mk("best", {tag: tag(bc)}, {pose: now - bot.bestAt < BOT_BEAT ? "cheer" : "idle"});
+  const lastC = C[C.length - 1];
+  if(lastC && lastC.t != null && t - lastC.t < 10) return mk("save", {tag: tag(lastC), verdict: lastC.verdict}, {pose: "pop", carry: "note"});
+  const gy = latestGauge(), gt = gy ? botTs(gy.ts) : null;
+  if(gy && gt != null && t - gt < 25){
+    const tg = S.yield.target;
+    return tg == null ? mk("yieldnt", {y: f3(gy.yield), seq: gy["seq"]}) : mk("yield", {y: f3(gy.yield), tgt: Number(tg).toFixed(2), rel: gy.yield < tg ? "below" : "met"});
+  }
+  const rs = A.find(a => a.state === "running");
+  if(rs) return mk("sub", {role: botRole(rs.type), desc: rs.desc ? String(rs.desc).slice(0, 60) : null, mmss: mmss5(t - rs.t), lastTool: rs.last || null}, {sub: botKey(rs.type), carry: botKey(rs.type) ? null : "note"});
+  const om = n.open_main, optNow = om && om.name === "optimize", optRecent = lc && lc.tool === "optimize" && lcT != null && t - lcT < 25;
+  if(optNow || optRecent){
+    const tr = S.trend || {}, br = (tr.breaks || []).reduce((m, b) => Math.max(m, b), -Infinity), ms = (tr.merit || []).filter(p => p[1] > 0 && p[0] > br).slice(-3), op = optNow ? "running " + age5(t - om.t) : "finished " + age5(t - lcT) + " ago";
+    if(ms.length >= 3){
+      const drop = (ms[0][1] - ms[2][1]) / ms[0][1] * 100, mt = sci(ms[2][1]);
+      return drop > 2 ? mk("optdown", {pct: Math.round(drop), k: 3, merit: mt}, {}) : mk("optstall", {merit: mt, k: 3}, {dot: "warn"});
+    }
+    return mk("optplain", {opState: op});
+  }
+  if(om) return mk("tool", {tool: om.name, age: age5(t - om.t)});
+  if(perfOn()){
+    const rd = perfNewest(true), lead = S.perf.freqs[0], v = rd && rd.f[lead];
+    if(v && !perfDim(rd)){
+      const w = perfWorst(rd, lead), fl = perfFloor(lead, w, v.length);
+      if(fl != null && v[w] - fl < 0) return mk("mtf", {freq: Number(lead), absMargin: f2(fl - v[w]), field: perfLabel(w, v.length, rd)}, {dot: "err"});
+    }
+  }
+  if(!r.last_call_ts) return mk("thinkfirst", {});
+  return mk("think", {age: age5(t - r.last_call_ts), nUnans: n.unanswered > 0 ? n.unanswered : null, base: n.base || null});      // the default: the dwell keeps a younger line for its 8 s
+}
+function renderBot(){
+  const now = Date.now() / 1000;
+  if(S && S.run){      // a BEST that appears while the page is open; the first read and a finished run only set the baseline
+    const bc = cands().find(c => c.best), id = bc ? bc.id : null;
+    if(bot.best !== undefined && id != null && id !== bot.best && !ended(S.run)) bot.bestAt = now;
+    bot.best = id;
+  }
+  const nw = botState(), sh = bot.shown;
+  if(nw && (!sh || sh.prio === 1 || nw.key === sh.key || nw.prio < sh.prio || nw.prio <= BOT_PREEMPT || now - sh.t >= BOT_DWELL)){      // priorities 1-8 preempt; a lower one waits out the dwell; the offline and waiting lines never hold; the same state only refreshes its text
+    if(!sh || nw.key !== sh.key) bot.shown = {key: nw.key, prio: nw.prio, t: now};
+    bot.cur = nw;
+  }
+  if(!botOn || !bot.cur) return;
+  const c = bot.cur, key = JSON.stringify([c.key, c.pose, c.carry || null, !!c.dim, !!c.blink, c.animate !== false, c.sub]);
+  if(key !== bot.sig){
+    bot.sig = key;
+    const st = clear($("bot-stage")), m = botSvg("main", 50, c.pose, {carry: c.carry, dim: !!c.dim, blink: !!c.blink, animate: c.animate !== false});
+    if(m){ m.dataset.bot = "main"; st.append(m); }
+    const sb = c.sub ? botSvg(c.sub, 42, "pop", {}) : null;
+    if(sb){ sb.setAttribute("class", "bot-sub-in"); sb.dataset.bot = c.sub; st.append(sb); }
+  }
+  $("bot-say").textContent = botText(c) || "";
+  $("bot-tag").textContent = BOT_SAY[c.key].tag;
+  $("bot-dot").className = "bot-dot" + (c.dot ? " " + c.dot : "");
+}
+function botTick(){ try{ renderBot(); }catch(e){} }      // a drawing fault never reaches the poll (its catch counts a failure as the viewer being offline)
+function botLoad(){ botOn = lsGet("rv-bot") !== "0"; $("bot").hidden = !botOn; bot.sig = null; }
+function toggleBot(){ botOn = !botOn; lsSet("rv-bot", botOn ? "1" : "0"); $("bot").hidden = !botOn; bot.sig = null; botTick(); }
+/* the team parade: type "team" while the sketch is drawn; it lives in a layer of the lens svg and ends on Esc, a zoom or pan, another candidate, or after 5.5 s */
+let lensSvg = null, egg = null, eggBuf = "", eggT = 0;
+function eggStop(){
+  if(!egg) return;
+  clearTimeout(egg.timer);
+  const l = egg.layer; egg = null;
+  if(lensSvg && l.parentNode === lensSvg) lensSvg.removeChild(l);
+}
+function eggKeep(){      // drawBox made a new svg: the layer rides along unless the view moved
+  if(!egg) return;
+  if(!view || view.x !== egg.v[0] || view.y !== egg.v[1] || view.w !== egg.v[2] || view.h !== egg.v[3]) return eggStop();
+  if(egg.style != null) egg.wrap.setAttribute("style", egg.style + ";animation-delay:-" + ((Date.now() - egg.t0) / 1000).toFixed(2) + "s");      // a re-appended layer restarts its animation: the delay puts it back where it was
+  lensSvg.append(egg.layer);
+}
+function eggStart(){
+  if(!(lensSvg && view && home && !pngView && !box.hidden && L && L.sketch && L.sketch.drawable)) return;
+  eggStop();
+  const rm = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const k = view.w / home.W, s = 0.32 * k, keys = ["main"];      // the design agent, then the robots of the agent types in this run
+  for(const a of (S && S.agents) || []){ const rk = botKey(a.type); if(rk && !keys.includes(rk)) keys.push(rk); }
+  const layer = sv("g", {class: "egg-layer", "pointer-events": "none"}), wrap = sv("g", {class: rm ? "" : "egg-parade"});
+  const style = rm ? null : "--x0:" + (view.x - 30 * k).toFixed(2) + "px;--x1:" + (view.x + view.w + 30 * k + (keys.length - 1) * 48 * k).toFixed(2) + "px";
+  if(style) wrap.setAttribute("style", style);
+  keys.forEach((rk, i) => {
+    const x = rm ? view.x + view.w / 2 + (i - (keys.length - 1) / 2) * 52 * k : -i * 48 * k, g = sv("g", {transform: "translate(" + x.toFixed(2) + " " + (55 * s).toFixed(2) + ") scale(" + s.toFixed(5) + ")"});
+    g.dataset.bot = rk;
+    g.append(drawBot(rk, rm ? "idle" : "run", {animate: false}));
+    wrap.append(g);
+  });
+  layer.append(wrap); lensSvg.append(layer);
+  egg = {layer, wrap, style, t0: Date.now(), v: [view.x, view.y, view.w, view.h], timer: setTimeout(eggStop, rm ? 4000 : 5500)};
+}
+function eggKey(e){      // the letters t, e, a, m in a row, each within 1.5 s of the last; any other key starts over
+  const tg = e.target && e.target.tagName;
+  if(tg === "INPUT" || tg === "TEXTAREA") return;
+  if(e.key.length !== 1){ eggBuf = ""; return; }
+  const t = Date.now(); if(t - eggT > 1500) eggBuf = "";
+  eggT = t; eggBuf = (eggBuf + e.key.toLowerCase()).slice(-4);
+  if(eggBuf === "team"){ eggBuf = ""; eggStart(); }
+}
+
 /* ---------------- keys */
 function onKey(e){
   if(e.ctrlKey || e.altKey || e.metaKey) return;
   if(gone) return void (e.key === "l" && (location.href = url()));
   if(listMode) return listKey(e);
+  if(e.key === "v" && !(e.target && /INPUT|TEXTAREA/.test(e.target.tagName || ""))){ toggleBot(); e.preventDefault(); return; }
   if(!S || !S.run) return;
   const C = S.candidates, k = e.key, i = sel === null ? -1 : C.findIndex(c => c.id === sel);
+  if(k === "Escape" && egg){ eggStop(); e.preventDefault(); return; }      // an egg ends first
+  if(rankOpen) eggBuf = ""; else eggKey(e);
   if(k === "Escape" && pngView){ setPng(false); e.preventDefault(); return; }
   if(k === "l" && S.run.key != null){ location.href = url(); e.preventDefault(); return; }      // browse mode: back to the list, filter and sort kept; works with the ranked panel open
   if(k === "b"){ const b = C.find(c => c.best) || S.ranked.find(r => r.measured); if(b) select(b.id); e.preventDefault(); return; }   // the BEST save, else the best measured row; select() closes the ranked panel
@@ -1246,10 +1716,11 @@ const paintTheme = () => { $("theme").textContent = document.documentElement.dat
 $("theme").onclick = () => { const d = document.documentElement.dataset; if(d.theme === "dark"){ delete d.theme; localStorage.removeItem("rv-theme"); } else { d.theme = "dark"; localStorage.setItem("rv-theme", "dark"); } paintTheme(); };
 paintTheme();
 loadUI(); applyCols();
+botLoad(); $("bot-hide").onclick = toggleBot; botTick();
 $("tlive").onclick = () => setTab("live"); $("tpast").onclick = () => setTab("past"); $("rootgo").onclick = addRoot;
 $("rankbtn").onclick = () => { rankOpen = !rankOpen; rankCur = 0; delete cache.rank; delete cache.strip; if(S) render(); };
 let rz; addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { applyCols(); delete cache.trend; view = null; if(S && S.run){ if(!box.hidden) drawBox(); render(); } }, 80); });
-setInterval(() => { if(S && !document.hidden && !stopped){ renderStatus(); const lv = document.querySelector(".chip.live"); if(lv && S.live) lv.lastChild.textContent = "live " + age(nowSec() - S.live.mtime); } }, 1000);
+setInterval(() => { if(S && !document.hidden && !stopped){ renderStatus(); botTick(); const lv = document.querySelector(".chip.live"); if(lv && S.live) lv.lastChild.textContent = "live " + age(nowSec() - S.live.mtime); } }, 1000);
 setInterval(poll, 3000);
 document.addEventListener("visibilitychange", () => { if(!document.hidden) listMode ? loadRuns() : poll(); });
 poll();

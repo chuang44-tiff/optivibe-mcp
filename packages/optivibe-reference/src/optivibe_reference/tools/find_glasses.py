@@ -64,6 +64,14 @@ micrometres and a value above ``_MAX_THERMAL_WAVELENGTH_UM`` is refused (it is p
 Schott-form dn/dT data, fitted for 0.365-1.014 um and -100..140 C, and the air-index part is not trustworthy below
 about 0.2 um (``glass_thermal``); the tool still answers there, as the engine does.
 
+BAND COLUMNS: ``vd``, ``pg_f`` and ``pg_f_anomaly`` are visible-band numbers (lines d, F, C, g). With
+``band_short`` / ``band_center`` / ``band_long`` (um, all three; ``_glass_common.resolve_band``) every served row
+gains ``v_band`` and ``p_band`` (``_glass_common.band_numbers``), null for a glass whose formula range does not
+cover the band (never extrapolated). They window by ``v_band_`` / ``p_band_min`` / ``max`` and sort by ``v_band`` /
+``p_band``, in Python after the SQL fetch exactly like dndt and gamma; a null never matches and sorts last. A band
+window or band sort without a band is refused. With a band, copy removal also requires the band numbers to agree
+within the identity tolerance. Without a band the output is unchanged.
+
 An empty result over a WELL-FORMED window is ``ok: True`` with an empty
 ``candidates`` list — a valid window can legitimately match nothing.
 """
@@ -75,7 +83,13 @@ from ..errors import ToolParamError
 from ..glass_dispersion import LINE_d
 from ..glass_thermal import thermal_columns
 from ..server import ToolSpec
-from ._glass_common import _same_physical_glass, check_catalogs_exist, normalize_catalogs
+from ._glass_common import (
+    _same_physical_glass,
+    band_numbers,
+    check_catalogs_exist,
+    normalize_catalogs,
+    resolve_band,
+)
 from ._glass_kind import material_kind, parse_exclude
 
 _TOOL = "find_glasses"
@@ -141,9 +155,14 @@ _WINDOW_FIELDS = (
 
 # The caller may order the matches by any window field.
 # The SQL column comes from this fixed tuple, never from the caller's text.
-_SORT_FIELDS = ("vd", "nd", "pg_f", "pg_f_anomaly", "dndt", "gamma")
+_SORT_FIELDS = ("vd", "nd", "pg_f", "pg_f_anomaly", "dndt", "gamma", "v_band", "p_band")
 # Computed in Python per row: windows and sorts on these run after the SQL fetch.
 _THERMAL_FIELDS = ("dndt", "gamma")
+# Computed in Python per row from the caller's band; same handling as the thermal columns.
+_BAND_FIELDS = ("v_band", "p_band")
+_PY_FIELDS = _THERMAL_FIELDS + _BAND_FIELDS
+# Two copies agree on the band numbers within the physical-glass identity tolerance.
+_BAND_COPY_TOL = (0.5, 1e-3)
 _REFUSED_SORT_MSG = (
     "sort=delta_pg_f is refused: delta_pg_f is unvalidated .agf vendor data. "
     "sort=pg_f_anomaly ranks on the computed pg_f minus the normal line; "
@@ -161,7 +180,8 @@ def _resolve_sort(params):
         raise ToolParamError(_REFUSED_SORT_MSG, envelope_extra=accepted)
     if not isinstance(sort, str) or sort not in _SORT_FIELDS:
         raise ToolParamError(
-            f"'sort' must be one of {', '.join(_SORT_FIELDS)}; got {sort!r}",
+            f"'sort' must be one of {', '.join(_SORT_FIELDS)} (v_band and p_band need band_short, "
+            f"band_center and band_long); got {sort!r}",
             envelope_extra=accepted,
         )
     order = params.get("order", "ascending")
@@ -199,8 +219,11 @@ def _resolve_dedupe(params):
     return value
 
 
-def _remove_copies(rows):
+def _remove_copies(rows, band_of=None):
     """Drop later copies of one glass; return ``(kept, also_in, removed)``.
+
+    With ``band_of`` (row -> ``{"v_band", "p_band"}``) a copy must also agree on those numbers
+    within ``_BAND_COPY_TOL`` (two nulls agree, a null against a value does not).
 
     A row is a copy of a kept row of the same name when ``_same_physical_glass`` says so AND its
     every other served column and the stored transmission data equal the kept row's (two nulls are
@@ -209,7 +232,11 @@ def _remove_copies(rows):
     col = _RESULT_COLUMNS.index
     key = lambda r: (r[0], r[1], r[col("vd")], r[col("pg_f")], r[col("nd")])   # noqa: E731
     same_data = [col(c) for c in _COPY_COLUMNS] + [-2, -1]   # the fetched "td" and "it" data
-    same = lambda a, b: all(a[i] == b[i] for i in same_data)   # noqa: E731
+    same_row = lambda a, b: all(a[i] == b[i] for i in same_data)   # noqa: E731
+
+    def same(a, b):
+        return same_row(a, b) and (band_of is None or _same_band(band_of(a), band_of(b)))
+
     kept, also_in, by_name, removed = [], [], {}, 0
     for r in rows:
         twin = next((i for i in by_name.get(r[1], ())
@@ -222,6 +249,15 @@ def _remove_copies(rows):
             also_in[twin].append(r[0])
             removed += 1
     return kept, also_in, removed
+
+
+def _same_band(a, b):
+    """True when two ``{"v_band", "p_band"}`` dicts agree within ``_BAND_COPY_TOL``."""
+    for key, tol in zip(_BAND_FIELDS, _BAND_COPY_TOL):
+        x, y = a[key], b[key]
+        if (x is None) != (y is None) or (x is not None and abs(x - y) > tol):
+            return False
+    return True
 
 
 def _resolve_limit(params):
@@ -284,10 +320,11 @@ def _collect_windows(params):
     return clauses, sql_params, queried_fields
 
 
-def _collect_thermal_windows(params):
-    """Validate the ``dndt_`` / ``gamma_`` bounds; return ``(tests, queried)``, tests = ``(field, lo, hi)``."""
+def _collect_thermal_windows(params, fields=_THERMAL_FIELDS):
+    """Validate the Python-computed windows (``dndt_`` / ``gamma_`` by default, or ``fields``);
+    return ``(tests, queried)``, tests = ``(field, lo, hi)``."""
     tests, queried = [], []
-    for field in _THERMAL_FIELDS:
+    for field in fields:
         min_key, max_key = f"{field}_min", f"{field}_max"
         if min_key not in params and max_key not in params:
             continue
@@ -335,6 +372,16 @@ def _thermal(row, lam):
     return {"dndt": dndt, "gamma": gamma}
 
 
+def _band(row, band):
+    """``{"v_band", "p_band"}`` of a fetched row (columns ..., cd, td, it); nulls when the band is not covered."""
+    col = _RESULT_COLUMNS.index
+    numbers = band_numbers(row[col("formula")], row[-3] or "[]", row[col("min_wave")],
+                           row[col("max_wave")], band)
+    if numbers is None:
+        return {"v_band": None, "p_band": None}
+    return {"v_band": numbers[0], "p_band": numbers[1]}
+
+
 def _in_window(value, lo, hi):
     return value is not None and (lo is None or value >= lo) and (hi is None or value <= hi)
 
@@ -347,8 +394,10 @@ def _row_to_dict(row):
 # the catalog's own precision. Rounding happens at serve time only: every window, sort and copy test above ran on
 # the raw values.
 _SERVED_COLUMNS = _RESULT_COLUMNS[:-1] + ("also_in", "transmission", "dndt", "gamma", "pg_f_anomaly")
+# With a band, v_band and p_band sit after gamma; pg_f_anomaly stays last.
+_SERVED_BAND_COLUMNS = _SERVED_COLUMNS[:-1] + _BAND_FIELDS + ("pg_f_anomaly",)
 _SERVED_DECIMALS = {"nd": 6, "vd": 2, "pg_f": 4, "delta_pg_f": 4, "pg_f_anomaly": 4,
-                    "tce": 2, "dndt": 2, "gamma": 2, "transmission": 3}
+                    "tce": 2, "dndt": 2, "gamma": 2, "transmission": 3, "v_band": 2, "p_band": 4}
 
 
 def _served(key, value):
@@ -437,13 +486,20 @@ def find_glasses(db_conn, params):
     clauses, sql_params, queried_fields = _collect_windows(params)
     thermal_tests, thermal_queried = _collect_thermal_windows(params)
     queried_fields += thermal_queried
+    band = resolve_band(params)
+    band_tests, band_queried = _collect_thermal_windows(params, _BAND_FIELDS)
+    queried_fields += band_queried
+    if band is None and (band_tests or sort in _BAND_FIELDS):
+        raise ToolParamError(
+            "a v_band/p_band window or sort needs a band: give band_short, band_center and band_long (micrometres)"
+        )
     th_wave = _resolve_thermal_wavelength(params)
     rules, t_wave = _resolve_buildability(params)
     drop_unknown_t = _resolve_unknown_transmission(params, t_wave)
 
     if not queried_fields:
         raise ToolParamError(
-            "give at least one of vd_/pg_f_/nd_/delta_pg_f_/pg_f_anomaly_/dndt_/gamma_ window bounds"
+            "give at least one of vd_/pg_f_/nd_/delta_pg_f_/pg_f_anomaly_/dndt_/gamma_/v_band_/p_band_ window bounds"
         )
 
     check_catalogs_exist(db_conn, catalogs)
@@ -463,7 +519,7 @@ def find_glasses(db_conn, params):
     # catalog and name as tiebreakers for determinism.
     cols = ", ".join(_RESULT_COLUMNS + ("cd", "td", "it"))   # fetched, never returned; "it" stays last
     direction = " DESC" if order == "descending" else ""
-    order_sql = ("catalog, name" if sort in _THERMAL_FIELDS
+    order_sql = ("catalog, name" if sort in _PY_FIELDS
                  else f"{sort} IS NULL, {sort}{direction}, catalog, name")
     sql = f"SELECT {cols} FROM {_FROM} WHERE {where_sql} ORDER BY {order_sql}"
     all_rows = db_conn.execute(sql, sql_params).fetchall()
@@ -474,6 +530,17 @@ def find_glasses(db_conn, params):
     if thermal_tests:
         all_rows = [r for r in all_rows
                     if all(_in_window(thermal[r[:2]][f], lo, hi) for f, lo, hi in thermal_tests)]
+    # The band numbers, keyed like ``thermal``: every row only when a band window or band sort needs them.
+    banded = ({r[:2]: _band(r, band) for r in all_rows}
+              if band_tests or sort in _BAND_FIELDS else {})
+    if band_tests:
+        all_rows = [r for r in all_rows
+                    if all(_in_window(banded[r[:2]][f], lo, hi) for f, lo, hi in band_tests)]
+
+    def band_of(r):
+        if r[:2] not in banded:
+            banded[r[:2]] = _band(r, band)
+        return banded[r[:2]]
 
     rows = []
     left_out_kinds = {}
@@ -501,13 +568,14 @@ def find_glasses(db_conn, params):
             continue
         rows.append(r)
 
-    if sort in _THERMAL_FIELDS:
+    if sort in _PY_FIELDS:
         # catalog, name order is already in place (SQL); a stable sort keeps it as the tiebreaker.
         sign = -1.0 if order == "descending" else 1.0
-        rows.sort(key=lambda r: (thermal[r[:2]][sort] is None, sign * (thermal[r[:2]][sort] or 0.0)))
+        values = thermal if sort in _THERMAL_FIELDS else banded
+        rows.sort(key=lambda r: (values[r[:2]][sort] is None, sign * (values[r[:2]][sort] or 0.0)))
     # Copy removal runs after the kind and opt-in screens and BEFORE the limit.
     if dedupe:
-        rows, also_in, duplicates_removed = _remove_copies(rows)
+        rows, also_in, duplicates_removed = _remove_copies(rows, band_of if band is not None else None)
     else:
         also_in, duplicates_removed = [[] for _ in rows], 0
     matched = len(rows)
@@ -521,12 +589,15 @@ def find_glasses(db_conn, params):
         if r[:2] not in thermal:
             thermal[r[:2]] = _thermal(r, th_wave)
         cand.update(thermal[r[:2]])
+        if band is not None:
+            cand.update(band_of(r))
         cand["pg_f_anomaly"] = anomaly
 
+    served = _SERVED_BAND_COLUMNS if band is not None else _SERVED_COLUMNS
     result = {
         "ok": True,
-        "columns": list(_SERVED_COLUMNS),
-        "candidates": [[_served(k, c[k]) for k in _SERVED_COLUMNS] for c in candidates],
+        "columns": list(served),
+        "candidates": [[_served(k, c[k]) for k in served] for c in candidates],
         "candidate_count": len(candidates),
         "matched": matched,
         "duplicates_removed": duplicates_removed,
@@ -540,6 +611,8 @@ def find_glasses(db_conn, params):
         "left_out": sum(left_out_kinds.values()),
         "normal_line": dict(_NORMAL_LINE),
     }
+    if band is not None:
+        result["band"] = list(band)
     if truncated:
         tail = _TAIL_LIMIT % matched if matched <= _HARD_CAP else _TAIL_CAP % _HARD_CAP
         result["truncated_note"] = _TRUNCATED % (len(candidates), matched, sort, order,
@@ -580,7 +653,12 @@ FIND_GLASSES_SPEC = ToolSpec(
         "known non-lens kinds are left out: exclude lists the kinds to leave out "
         "(liquid, adhesive, plastic, gas, birefringent, other), the result counts "
         "them in left_out, and exclude=\"\" searches every row. "
-        "Matches are ordered by sort (vd, nd, pg_f, pg_f_anomaly, dndt or gamma; default vd, "
+        "vd, pg_f and pg_f_anomaly are visible-band numbers (lines d, F, C, g), so for a lens "
+        "outside the visible give band_short, band_center and band_long in um (all three): each row "
+        "gains v_band = (n_center - 1) / (n_short - n_long) and p_band = (n_short - n_center) / "
+        "(n_short - n_long), null where the glass's formula range does not cover the band (never "
+        "extrapolated); they window by v_band_/p_band_min/max and sort as v_band or p_band. "
+        "Matches are ordered by sort (vd, nd, pg_f, pg_f_anomaly, dndt, gamma, v_band or p_band; default vd, "
         "order=descending reverses; delta_pg_f is a window, never a sort; pg_f_anomaly ranks by pg_f minus the normal line "
         "0.6438 - 0.001682*vd, null when either is null, window pg_f_anomaly_min/max; a "
         "truncated list carries truncated_note saying what is hidden and how to see it) and cut at limit; matched counts the glasses in the "
@@ -628,6 +706,9 @@ FIND_GLASSES_SPEC = ToolSpec(
         "dndt_min": "number", "dndt_max": "number",
         "gamma_min": "number", "gamma_max": "number",
         "thermal_wavelength": "number",
+        "band_short": "number", "band_center": "number", "band_long": "number",
+        "v_band_min": "number", "v_band_max": "number",
+        "p_band_min": "number", "p_band_max": "number",
     },
 )
 

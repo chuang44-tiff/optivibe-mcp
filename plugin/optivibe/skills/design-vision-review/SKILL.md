@@ -52,11 +52,10 @@ steepest surfaces and what you did; it carries no `finding_ids`. A `steep_bend` 
 a measured finding: it may lead to an edit.
 
 ONE `vision-reviewer` subagent (`subagent_type: optivibe:vision-reviewer`; stop and say so if it is not installed) per review, dispatched in the FOREGROUND — `run_in_background` unset or false — and the loop does not advance until the reply is in hand: a BACKGROUNDED
-reviewer cannot gate the round it was dispatched for, and its permission prompts are refused unasked. Per-reviewer scratchpad directory review_<call_index>/. The DISPATCH instructs
-the reviewer to WRITE its raw reply verbatim to review_<call_index>/reply_raw.json — INSIDE its own scratchpad directory, NOT beside the PNG — BEFORE returning; on receipt, verify the returned message is BYTE-IDENTICAL to that file. A reply has
-already reached the driver's context by the moment the driver could write it, so the SAVE is the reviewer's act and byte-identity is the record's proof. Resolve the absolute path of reviewer-prompt.md beside
+reviewer cannot gate the round it was dispatched for, and its permission prompts are refused unasked. Per-reviewer scratchpad directory review_<call_index>/: any working file the
+reviewer makes goes there, never beside the PNG. The reply is the reviewer's returned message; it writes no reply file. Resolve the absolute path of reviewer-prompt.md beside
 this file (you do not read it). If that file is missing, STOP and say so; never improvise a reviewer prompt. Fill direction_classes from the nine classes in the VISION_FINDING_CLASSES block below,
-design_intent from your own one-line statement of what the lens is supposed to be: the brief's targets as written, with no dimension called unlimited or only reported, plus the start lens's track, EFL and thickest element so the reviewer can judge proportion, reply_path with that same review_<call_index>/reply_raw.json resolved against this run's working directory, and the other seven from Step 1. The dispatch is line 1 `OPTIVIBE_VISION_REVIEW_V1`, line 2 the absolute path of `reviewer-prompt.md`, then the ten declared names as `NAME: value` lines; the reviewer reads the prompt file and substitutes. THE PROMPT FILE IS THE ONLY DOCUMENT THE REVIEWER READS: a constraint stated here and not in it did not reach the reviewer, which is why the write-scope rule lives in the sibling and not in this step. **Reuse:** keep the `agentId` the reviewer returns. The next review, of a different candidate, is a `SendMessage` to that id with the same bindings, and you make no call that changes the lens and no `promote_best` until the reply is in. Dispatch a fresh `Agent` instead when the instance has done 2 reviews, you do not know its id, `SendMessage` errors, the reply is unusable, or this is a second pass on the same candidate (Step 3's round 2).
+design_intent from your own one-line statement of what the lens is supposed to be: the brief's targets as written, with no dimension called unlimited or only reported, plus the start lens's track, EFL and thickest element so the reviewer can judge proportion, work_dir with that same review_<call_index>/ resolved against this run's working directory, and the other seven from Step 1. The dispatch is line 1 `OPTIVIBE_VISION_REVIEW_V1`, line 2 the absolute path of `reviewer-prompt.md`, then the ten declared names as `NAME: value` lines; the reviewer reads the prompt file and substitutes. THE PROMPT FILE IS THE ONLY DOCUMENT THE REVIEWER READS: a constraint stated here and not in it did not reach the reviewer, which is why the write-scope rule lives in the sibling and not in this step. **Reuse:** keep the `agentId` the reviewer returns. The next review, of a different candidate, is a `SendMessage` to that id with the same bindings, and you make no call that changes the lens and no `promote_best` until the reply is in. Dispatch a fresh `Agent` instead when the instance has done 2 reviews, you do not know its id, `SendMessage` errors, the reply is unusable, or this is a second pass on the same candidate (Step 3's round 2).
 
 ### Step 3 — The loop
 
@@ -72,7 +71,7 @@ while round <= MAX_ROUNDS:
        optional trailing "?" allowed), or n_surfaces is not a whole number >= 2:
         STOP_ESCALATE                 # no stamped universe can be derived
     universe = those labels READ AS INTEGERS plus the image plane, n_surfaces - 1
-    review = dispatch the reviewer over env.png_path   # Step 2; it wrote reply_raw.json
+    review = dispatch the reviewer over env.png_path   # Step 2
     if review is not the JSON object of the output format, or a finding's direction is not in the block:
         STOP_ESCALATE                 # broken REPLY -- name that reason; not a broken figure
     if review.stamps_read and review.unreadable_stamps are both empty:
@@ -153,7 +152,7 @@ per-round saved reply paths, the finding_ids `record_findings` returned, and eve
 
 - **An empty findings list is not a clean bill of health.** At this recall it is weak evidence of nothing. Say so when you report it.
 - **Never review inline.** The reviewer is a subagent that reads the PNG; a driver describing the figure to itself measures the driver, not the drawing.
-- **The REVIEWER writes the raw record; the driver proves it.** Byte-identity between the returned message and reply_raw.json is the proof; a summary is not a record.
+- **The record is `record_findings`, not a summary.** The reviewer's reply is its returned message; a finding is recorded with `record_findings`, and `promote_best` refuses one that is not.
 - **Escalate broken addressing; never iterate on it.** Above the threshold the FIGURE is what gets fixed.
 - **Advice, not autopilot.** A finding no tool confirms still reaches the human with its levers and its
   evidence; a floor that passed is not a reason to drop it silently. With no human there, the agent acts on it

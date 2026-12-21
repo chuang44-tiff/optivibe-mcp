@@ -18,6 +18,7 @@ single OptiVibe MCP facade lives in the HARNESS (``optivibe_harness.server_mcp``
 which composes this ``Dispatcher`` in-process. The dispatch envelope NEVER raises
 out to the caller.
 """
+import difflib
 import importlib
 import json
 import os
@@ -416,7 +417,8 @@ class Dispatcher:
         """Dispatch ``tool_name`` with ``params``; ALWAYS returns an envelope.
 
         Validates the tool exists and that every required param is PRESENT
-        (presence-only). On a raised exception, maps it to a typed family and
+        (presence-only), and refuses a key outside a non-empty ``param_types``.
+        On a raised exception, maps it to a typed family and
         returns the never-raise envelope ``{ok, tool, result|error, error_family}``.
         """
         params = params or {}
@@ -440,6 +442,20 @@ class Dispatcher:
                 raise ToolParamError(
                     f"missing required param(s) for {tool_name!r}: {missing}"
                 )
+
+            # Refuse a key outside a NON-EMPTY param_types (no type check).
+            if spec.param_types:
+                unknown = sorted((k for k in params if k not in spec.param_types), key=str)
+                if unknown:
+                    accepted = sorted(spec.param_types)
+                    named = []
+                    for k in unknown:
+                        near = difflib.get_close_matches(str(k), accepted, n=1)
+                        named.append(repr(k) + (f" (did you mean {near[0]!r}?)" if near else ""))
+                    raise ToolParamError(
+                        f"unknown param(s) for {tool_name!r}: [{', '.join(named)}]; "
+                        f"accepted: {accepted}"
+                    )
 
             # Operand kind: the domain sub-selector picks the catalog conn at the
             # single validation point (merit default / tolerance), and returns the

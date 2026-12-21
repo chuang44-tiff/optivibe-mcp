@@ -56,7 +56,7 @@ clients, a clone install, the manual install and the reference data in detail: [
 
 ### Or install it as a Claude Code plugin
 
-<p align="center"><img src="doc/ad/optivibe-ad.gif" width="360" alt="OptiVibe in 23 seconds: an AI agent redesigns a microscope objective in Claude Code, its reviewer subagents give feedback, a tolerance analyst reads the as-built yield, and two commands install the plugin."></p>
+<p align="center"><img src="doc/ad/optivibe-ad.gif" width="360" alt="OptiVibe in 23 seconds: one AI agent designs five kinds of lens in Claude Code, calls in three subagents (a layout reviewer, an aberration reviewer and a tolerance analyst), raises a 10x objective's Strehl ratio across saves, and checks how the lens will build."></p>
 
 One plugin brings the server, the skills, the subagents and the hooks; no clone and no venv. It needs
 [uv](https://docs.astral.sh/uv/) on your PATH and, as above, a ZOS-API licensed OpticStudio.
@@ -64,7 +64,7 @@ One plugin brings the server, the skills, the subagents and the hooks; no clone 
 ```powershell
 claude plugin marketplace add https://github.com/chuang44-tiff/optivibe-mcp
 claude plugin install optivibe@optivibe
-uvx --python 3.11 --from optivibe-mcp==0.2.8 python -m optivibe_reference.build_data --probe
+uvx --python 3.11 --from optivibe-mcp==0.2.9 python -m optivibe_reference.build_data --probe
 ```
 
 The first start downloads Python 3.11 and the package (about 20 s, network needed); later starts take about a second.
@@ -132,6 +132,7 @@ what you intended. Check the returned value or the optimizer's verdict rather th
 
 | Skill | For |
 |---|---|
+| `design-starting-form` | Pick a starting form for a brief with no starting lens, from a map of classic lens and mirror forms by aperture and field |
 | `optimize-loop` | Run optimization with monitoring |
 | `design-glass-matching` | Choose glass for a settled lens, keeping a swap only when overall image quality improves |
 | `design-athermal` | Keep a lens's performance over a temperature range, passively or with a refocus mechanism: read it over the range, sweep the housing, weigh glass and power split, optimise over temperature, and judge against a control. Not expert verified |

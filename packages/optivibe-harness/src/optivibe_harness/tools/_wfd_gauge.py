@@ -1489,7 +1489,7 @@ def paired(res_a, res_b):
             "d_mean": d_mean, "d_tail": d_tail, "statistic": stat, "verdict": verdict,
             "n_common": min(n_a, n_b) if mode else 0,
             "topology_same": topo_a is not None and topo_a == topo_b,
-            "fields": fields, "images": images, "no_field_loss": no_loss,
-            # D30: the screen's honest name, same value. `no_field_loss` stays as an alias for one release.
+            "fields": fields, "images": images,
+            # D30: the screen's honest name (the old `no_field_loss` alias was removed in 0.2.9).
             # It is a low-power screen (no per-field loss resolved), not proof that no field lost yield.
             "no_resolved_field_loss": no_loss}

@@ -43,7 +43,7 @@
 ```powershell
 claude plugin marketplace add https://github.com/chuang44-tiff/optivibe-mcp
 claude plugin install optivibe@optivibe
-uvx --python 3.11 --from optivibe-mcp==0.2.8 python -m optivibe_reference.build_data --probe
+uvx --python 3.11 --from optivibe-mcp==0.2.9 python -m optivibe_reference.build_data --probe
 ```
 
 第一次启动会下载 Python 3.11 和软件包（约 20 秒，需要联网）；之后启动约一秒。最后一行从你自己的 OpticStudio

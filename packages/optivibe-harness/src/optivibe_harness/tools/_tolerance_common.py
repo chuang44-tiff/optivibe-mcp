@@ -721,7 +721,11 @@ def parse_lens_units(text):
 _MC_UNTRACEABLE_PAT = r"[ \t]*\d+[ \t]+Lens cannot be traced, tolerances may be too loose![ \t\r]*"
 _MC_UNTRACEABLE_RE = re.compile("^" + _MC_UNTRACEABLE_PAT + "$")
 # One MC trial row in report order: a numeric row (groups 1 and 2) or an untraceable row (group 1 is None).
-_MC_ROW_RE = re.compile(r"^\s*\d+\s+([0-9.E+\-]+)\s+([0-9.E+\-]+)\s*$|^" + _MC_UNTRACEABLE_PAT + "$", re.M)
+# A value column is a number or an optionally signed INFINITY / INF / NAN (the engine prints INFINITY for a
+# trial whose criterion it could not evaluate); a non-finite criterion is a FAILED trial, read by ``_to_finite_float`` as None.
+_MC_NONFINITE = r"(?i:[-+]?(?:INFINITY|INF|NAN))"
+_MC_VAL = r"(" + _MC_NONFINITE + r"|[0-9.E+\-]+)"
+_MC_ROW_RE = re.compile(r"^\s*\d+\s+" + _MC_VAL + r"\s+" + _MC_VAL + r"\s*$|^" + _MC_UNTRACEABLE_PAT + "$", re.M)
 
 
 def _operand_error_lines(text):
@@ -941,13 +945,18 @@ def parse_compensator_statistics(text, *, extremes=False):
 def parse_change_method(text):
     """Which Change setting the engine report names (D42): ``"linear"`` or ``"unknown"``.
 
-    Only the report's ``All changes are computed using linear differences.`` line maps (captured in
-    ``doublet_B_DLS.txt``). Any other wording, or no such line, is ``"unknown"``: the other setting's own text has not
-    been probed, and the ``Estimated Performance Changes based upon Root-Sum-Square method`` heading appears in the same
-    report as the linear line, so it does not identify the setting."""
+    Two wordings are captured from the report's ``All changes are computed using ...`` line: ``linear differences``
+    (``doublet_B_DLS.txt``) maps to ``"linear"`` and ``root-sum-square (RSS) differences`` (``SetupChange =
+    RSSDifference``; ``tol_change_method_rss.utf8.txt``) maps to ``"rss"``. Any other wording, or no such line, is
+    ``"unknown"``. The ``Estimated Performance Changes based upon Root-Sum-Square method`` heading appears in the
+    linear report too, so it does not identify the setting."""
     m = re.search(r"All changes are computed using ([^\r\n]*?)\.?\s*(?:\r?\n|$)", text)
-    if m and m.group(1).strip().lower() == "linear differences":
-        return "linear"
+    if m:
+        wording = m.group(1).strip().lower()
+        if wording == "linear differences":
+            return "linear"
+        if wording == "root-sum-square (rss) differences":
+            return "rss"
     return "unknown"
 
 
@@ -976,7 +985,8 @@ def parse_tol_report(text, *, mode, trials, criterion="wavefront", compensator="
       4. mode-specific minimum-yield:
          - ``sensitivity`` -> >=1 sensitivity row with finite min/max criterion AND a
            finite RSS estimate.
-         - ``monte_carlo`` -> mc_mean/std/best/worst ALL finite AND the parsed per-trial
+         - ``monte_carlo`` -> mc_mean/std/best finite (worst too, unless a trial row printed INFINITY / NAN:)
+           AND the parsed per-trial
            count == the echoed ``trials`` (G6 — both counts named on a mismatch).
 
     (The BOM-magic gate is ``decode_tol_report``; the engine-success canary is read
@@ -1323,7 +1333,7 @@ def cpar_saturation(stats, cb1, effective, rel=SAT_REL):
 # malformed value or a lower-case ``surface`` still counts as that axis's line and cannot slip past the pairing.
 _CPAR_TRIAL_PREFIX_RE = re.compile(r"^\s*Parameter\s+(\d+)\s+on\s+Surface\s+(\d+)\s*:", re.I)
 _CPAR_TRIAL_VALUE_RE = re.compile(r"^\s*" + _NUM + r"\s*$")
-_MC_TRIAL_ROW_RE = re.compile(r"^\s*\d+\s+([0-9.E+\-]+)\s+([0-9.E+\-]+)\s*$")
+_MC_TRIAL_ROW_RE = re.compile(r"^\s*\d+\s+" + _MC_VAL + r"\s+" + _MC_VAL + r"\s*$")
 
 
 def cpar_trial_bounds(text, cb1, ranges, *, rel=SAT_REL, n_expected=None):
@@ -1948,6 +1958,13 @@ def _parse_monte_carlo(text, out, trials):
     std, std_ok = _to_finite_float(_search(scope, r"Std Dev\s+" + _NUM))
     best, best_ok = _to_finite_float(_search(scope, r"Best\s+" + _NUM))
     worst, worst_ok = _to_finite_float(_search(scope, r"Worst\s+" + _NUM))
+    # A trial row whose criterion printed INFINITY / NAN is a failed trial, and the engine then prints
+    # ``Worst INFINITY``; that Worst (and only that, only beside such a row) is served as None. Mean, Std Dev and Best
+    # must still be finite.
+    n_nonfinite = sum(1 for m in rows if m.group(1) is not None and not _to_finite_float(m.group(1))[1])
+    if not worst_ok and n_nonfinite:
+        worst_ok = re.search(r"Worst[ \t]+" + _MC_NONFINITE + r"(?![^\s])", scope) is not None
+        worst = None
     if not (mean_ok and std_ok and best_ok and worst_ok) and not all_untraceable:
         # G5: MC requires all four headline stats finite.
         raise ToleranceError(
@@ -1958,7 +1975,7 @@ def _parse_monte_carlo(text, out, trials):
     # MC ordering sanity (a cheap honesty canary): best <= mean <= worst. An impossible
     # ordering (best > worst, mean outside [best, worst]) means a corrupted/mislabelled
     # report -> LOUD, never a structurally-impossible verdict.
-    if not all_untraceable and not (best <= mean <= worst):
+    if not all_untraceable and not (best <= mean <= (worst if worst is not None else mean)):
         raise ToleranceError(
             f"the Monte-Carlo statistics are not ordered best <= mean <= worst "
             f"(best={best!r}, mean={mean!r}, worst={worst!r}); the report is corrupted",
@@ -2031,6 +2048,11 @@ def _parse_monte_carlo(text, out, trials):
                 f"a yield counts all "
                 f"{parsed_count} trials, the {n_untraceable} untraceable ones as fails"
             )
+    if n_nonfinite:
+        out.setdefault("warnings", []).append(
+            f"mc_trials_nonfinite: {n_nonfinite} of {parsed_count} trials printed a non-finite criterion "
+            "(INFINITY / NAN), counted as fails"
+        )
     if _EARLY_TERMINATION_LINE in scope:
         # Owner ruling, sixth round: passed through WHENEVER the line appears. Every measured report with
         # untraceable trials ends with it although every row is present, and none without them does (207 reports
@@ -3504,6 +3526,7 @@ __all__ = [
     "unreadable_budget_cells",
     "apply_wizard_budget",
     "check_wizard_rows",
+    "element_axis_off_warnings",
     "budget_rule_id",
     "topology_digest",
 ]
@@ -3702,14 +3725,19 @@ def apply_wizard_budget(system, budget):
     ts = system.TDE.SEQToleranceWizard.ToleranceSettings
     ts.CommonSettings.ResetSettings()
     ts.SelectTolerancePreset(vendor_member, grade_member)
-    ts.IsElementDecenterXUsed = True
-    ts.IsElementDecenterYUsed = True
-    ts.IsElementTiltXUsed = True
-    ts.IsElementTiltYUsed = True
-    ts.ElementDecenterX = budget["element_decenter"]
-    ts.ElementDecenterY = budget["element_decenter"]
-    ts.ElementTiltXDegrees = budget["element_tilt"]
-    ts.ElementTiltYDegrees = budget["element_tilt"]
+    # An axis whose value is 0 is OFF (flags False, value not written); the preset rows still come.
+    dec_on = bool(budget["element_decenter"] > 0)
+    tilt_on = bool(budget["element_tilt"] > 0)
+    ts.IsElementDecenterXUsed = dec_on
+    ts.IsElementDecenterYUsed = dec_on
+    ts.IsElementTiltXUsed = tilt_on
+    ts.IsElementTiltYUsed = tilt_on
+    if dec_on:
+        ts.ElementDecenterX = budget["element_decenter"]
+        ts.ElementDecenterY = budget["element_decenter"]
+    if tilt_on:
+        ts.ElementTiltXDegrees = budget["element_tilt"]
+        ts.ElementTiltYDegrees = budget["element_tilt"]
     ts.IsFocusCompensationUsed = True
     n = int(system.LDE.NumberOfSurfaces)
     ts.StopAtSurface = n - 2
@@ -3756,6 +3784,9 @@ def check_wizard_rows(rows, back_surface, budget):
       clamped setter or a flag that did not take would otherwise run a different budget under
       the requested ``budget_rule_id``.
 
+    An axis requested as 0 is OFF: any element-range row of its codes is a problem and its
+    effective value is 0.0.
+
     Returns the EFFECTIVE ``{element_decenter, element_tilt}`` read from the rows (the caller
     records those in ``budget_rule_id`` and warns ``element_value_rounded`` when they differ).
     """
@@ -3790,6 +3821,14 @@ def check_wizard_rows(rows, back_surface, budget):
     effective = {}
     for axis, toks in (("element_decenter", ("TEDX", "TEDY")), ("element_tilt", ("TETX", "TETY"))):
         v = float(budget[axis])
+        if v == 0:
+            # The axis is OFF, so NO element-range row of its codes may exist
+            extra = [r for tok in toks for r in rows if r["type"] == tok and _is_element_range(r)]
+            for r in extra:
+                problems.append(f"row {r['i']} {r['type']} is an element row, but the wizard "
+                                f"wrote an element row for an axis requested off ({axis} is 0)")
+            effective[axis] = 0.0
+            continue
         values = []
         for tok in toks:
             rel = [r for r in rows if r["type"] == tok and _is_element_range(r)]
@@ -3825,6 +3864,16 @@ def check_wizard_rows(rows, back_surface, budget):
             family="tolerancing_run",
         )
     return effective
+
+
+def element_axis_off_warnings(budget):
+    """One ``element_axis_off`` line per element axis the budget turned off with 0."""
+    out = []
+    for axis, what in (("element_decenter", "decenter"), ("element_tilt", "tilt")):
+        if float(budget[axis]) == 0:
+            out.append(f"element_axis_off: {axis} is 0, so no element {what} rows were written "
+                       "(the vendor preset only)")
+    return out
 
 
 def budget_rule_id(budget, supplied, include_mechanical):

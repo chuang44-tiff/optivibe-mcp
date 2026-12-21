@@ -21,26 +21,40 @@ performance, polychromatic RWCE at every field against a control given the same 
    and never rank them (on 10x the largest share, S15, was never the lever).
 2. **Screen every slot once, then go deep.** On the rested lens, one set per slot (each member of every cemented
    group, every single), four sets a call at the default budget, with `drop=false` so no arm is cut behind its control.
-   Save the lens first, then dispatch `glass-trial-runner` (by type) with that candidate's seq and `artifact_sha256` (its hand-back reports both), the sets you chose, the exact
-   `trial_glass_swaps` options (`term` is required; `pair`, `drop`, `require_free_stop`, `time_budget_s`,
-   `design_name` as you use them) and the minutes left: it guesses none of these, and it returns every arm beside its
-   control and decides nothing. With no `Agent` tool, read the agent file and call `trial_glass_swaps` yourself.
+   Save the lens first, then call `trial_glass_swaps` yourself (`term` is required; `pair`, `drop`,
+   `require_free_stop`, `time_budget_s`, `design_name` as you use them), up to four sets a call with
+   (sets + 1) × `time_budget_s` ≤ 1800 s. Stop trialling at once when a call is not `ok` or does not return
+   `restored: true`, and recover as step 4 says before any other engine call. Load an arm only by the `candidate_path`
+   the call returned, the full path verbatim: a shortened path loses the partner re-try debt.
    Each call returns `coverage` (slots at rest k of N, open, untried) and `open_arms` (every arm not measured, with the
    action that closes it): report that count, and every open or untried slot as still open. `coverage` resets on any
    non-glass change to the lens and does not see vignetting; it informs, it does not judge. The one-swap screen is what found the 10x lever: S1 −26.9 %, S2 −13.4 % with
    Hammer's glasses, the other measured singles −2.3 % or worse. Then go deep where a slot moved.
-3. **Pick candidates by the lever.** Dispatch `glass-search` (`subagent_type: glass-search`) with the slot lines it
-   expects: the reason and lever from step 1, any glass filter the brief or user sets (`catalog`, `status`,
-   `max_relative_cost`, `max_climate`, `max_stain`, `min_transmission` with `transmission_wavelength`), and per slot the surface, the current glass and its nd, vd and anomaly. A slot
-   it returns `partial` is still open; a reply with no receipt, or a malformed one, is dispatched once more, then
-   search inline and say so. An optical value that decides a keep is read again with `lookup_glass` or the trial; a
+3. **Pick candidates by the lever.** Query `find_glasses` / `find_glass_pair` yourself, 3 to 5 glasses per slot, from
+   the reason and lever of step 1 and per slot the current glass's nd, vd and anomaly:
+   - `sort=pg_f_anomaly` ranks on pg_f − (0.6438 − 0.001682·vd) (window `pg_f_anomaly_min`/`_max`); no sort orders
+     by vd. Rank only on a list with no `truncated_note`: narrow the vd and anomaly window rather than raise `limit`
+     (15 rows of 612 hid S-NBH59, the best 10x S1 single). Count a glass that appears in several catalogs once.
+   - Secondary colour: push the anomaly the corrective way, down for the flint (the lower-vd member) and up for the
+     crown, near the incumbent's vd for a screen and wider when deep (N-PK51, +14 in vd, was the best 10x S2 single);
+     let nd follow, and at equal anomaly prefer the higher index. Primary colour: step vd at held anomaly.
+     Monochromatic: move nd at held vd and anomaly the way the residual asks (a positive element flattens Petzval with
+     a higher index).
+   - Filter (`catalog`, `status`, `max_relative_cost`, `max_climate`, `max_stain`, `min_transmission` with
+     `transmission_wavelength`) only when the brief or user sets it; expansion (`tce`) and acid are columns to report.
+   - A lens whose band is not the visible (the brief's wavelengths are not around F, d, C, for example SWIR): vd and
+     pg_f describe the visible only. Pass `band_short`, `band_center`, `band_long` (µm, the brief's band) on every
+     `find_glasses`, `find_glass_pair` and `lookup_glass` call, and use `v_band` and `p_band` where the rules above say
+     vd and anomaly: window `v_band_min`/`_max` and `p_band_min`/`_max`, sort `v_band` or `p_band`, pair limits
+     `min_delta_v_band` and `max_delta_p_band`. A glass whose formula does not cover the band is refused, not
+     extrapolated: read that as "no data", not as a bad glass.
+   A slot you ranked from a cut list is still open: say so. An optical value that decides a keep is read again with `lookup_glass` or the trial; a
    disclosure value that decides whether a glass is allowed (status, relative cost, climate, stain, acid, expansion
    `tce`, transmission) with one narrow `find_glasses` query (`catalog`, a tight nd and vd window, `transmission_wavelength`
    for transmission). Print the disclosure columns beside each kept glass, unknown as unknown, and filter on them only
-   when the brief or user asks. With no `Agent` tool, read the agent file and run its queries yourself.
-4. **Trial and judge at rest.** `glass-trial-runner` (step 2's dispatch) runs `trial_glass_swaps`, up to four sets a
-   call, (sets + 1) × `time_budget_s` ≤ 1800 s; load an arm with the `candidate_path` it returned, verbatim. After a
-   hand-back with `restored: false`, or a runner that died mid-call, `release_engine` (it must succeed), then reload
+   when the brief or user asks.
+4. **Trial and judge at rest.** Run `trial_glass_swaps` as step 2 says; load an arm with the `candidate_path` it
+   returned, verbatim. After a call with `restored: false`, or one that died mid-call, `release_engine` (it must succeed), then reload
    your saved screening lens and require `ok` and `load_verified` before any other engine call; a refusal that
    touched nothing, or a `restored: true` fault, needs neither, and a denied call is reported and stops. You re-rest the leading arms and decide. An
    arm in `open_arms` (dropped, `time_budget`, a first-order value it could not read, or a control that hit

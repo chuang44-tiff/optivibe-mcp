@@ -61,11 +61,28 @@ DEGENERACY GUARDS:
   unordered pair of PHYSICAL glasses (both endpoints share identity) — a pair
   differing in either physical endpoint stays distinct.
 
+BAND MODE: ``band_short`` / ``band_center`` / ``band_long`` (um, all three; ``_glass_common.resolve_band``)
+pairs on the band's numbers instead of the visible ``vd`` / ``pg_f``: ``v_band`` and ``p_band``
+(``_glass_common.band_numbers``), with ``n`` taken at ``band_center``. The limits are then
+``max_delta_p_band`` (default 0.005) and ``min_delta_v_band`` (default 20.0); the visible limit names are
+refused with a band and the band names without one. A row is pair-eligible in band mode when its formula
+range covers the band and the numbers evaluate (the visible validity gate does not apply, so a glass with
+no visible data can pair in its own band); ``band_unavailable`` counts the rows in the catalog set that
+cannot (formula range not covering the band, or no computable V and P there). An anchor whose formula range does not cover the band is refused ``wavelength_out_of_range``;
+a covered anchor with no computable band numbers is refused ``anchor_no_dispersion``. Score, sliding
+window and identity clustering run unchanged on the band numbers; de-duplication keeps, for each physical
+pair, the representative first by score and then by the a and b catalog and name (the visible path keeps
+the first one met among equal scores); each pair's glasses
+carry ``v_band`` / ``p_band`` / ``n_center`` and the pair ``delta_v_band`` / ``delta_p_band``, and the
+three thin-doublet numbers are computed from them (``_PAIR_CAVEAT_BAND``). Without a band the output is
+unchanged.
+
 An anchor that can pair with nothing is refused ``anchor_no_dispersion``; an eligible anchor
 with no partner inside the windows, or a global-but-none search, is ``ok: True`` with an
 empty ``pairs`` list (a legitimately empty result, not an error).
 """
 import math
+from collections import deque
 
 from .._envelope import error_envelope
 from ..errors import ToolParamError
@@ -74,11 +91,14 @@ from ..glass_build import PAIR_ELIGIBLE_SQL
 from ._glass_common import (
     _same_physical_glass,
     ambiguous_message,
+    band_covered,
+    band_numbers,
     candidate_entry,
     check_catalogs_exist,
     normalize_catalog,
     normalize_catalogs,
     pairable_catalogs,
+    resolve_band,
 )
 from ._glass_kind import material_kind, parse_exclude
 
@@ -109,7 +129,11 @@ def _validate_positive_number(name, value, default):
         raise ToolParamError(
             f"'{name}' must be a number; got {type(value).__name__}"
         )
-    if not math.isfinite(value):
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        raise ToolParamError(f"'{name}' is too large for a number") from None
+    if not finite:
         raise ToolParamError(f"'{name}' must be a finite number")
     if value <= 0:
         raise ToolParamError(f"'{name}' must be > 0; got {value}")
@@ -192,7 +216,61 @@ def _load_pair_eligible(db_conn, catalogs):
     return db_conn.execute(sql, sql_params).fetchall()
 
 
-def _resolve_anchor(db_conn, anchor, anchor_catalog, catalogs):
+def _band_tuple(row, band):
+    """``(catalog, name, v_band, p_band, n_center, tce)`` of a ``(catalog, name, formula, cd,
+    min_wave, max_wave, tce)`` row, or ``None`` when the band numbers do not evaluate."""
+    numbers = band_numbers(row[2], row[3] or "[]", row[4], row[5], band)
+    if numbers is None:
+        return None
+    return (row[0], row[1], numbers[0], numbers[1], numbers[2][1], row[6])
+
+
+_BAND_ROW_SQL = "SELECT catalog, name, formula, cd, min_wave, max_wave, tce FROM glass"
+
+
+def _load_band_eligible(db_conn, catalogs, band):
+    """Band mode's pair-eligible rows, as ``(catalog, name, v_band, p_band, n_center, tce)``
+    sorted by p_band; return ``(rows, unavailable)``, the count of rows that cannot pair."""
+    where, sql_params = "1", []
+    if catalogs is not None:
+        marks = ", ".join("?" for _ in catalogs)
+        where = f"LOWER(catalog) IN ({marks})"
+        sql_params.extend(c.lower() for c in catalogs)
+    rows, unavailable = [], 0
+    for r in db_conn.execute(f"{_BAND_ROW_SQL} WHERE {where} ORDER BY catalog, name", sql_params):
+        t = _band_tuple(r, band)
+        if t is None:
+            unavailable += 1
+        else:
+            rows.append(t)
+    rows.sort(key=lambda t: (t[3], t[0], t[1]))
+    return rows, unavailable
+
+
+def _band_anchor(db_conn, resolved, band):
+    """Band mode's anchor tuple, or ``(None, envelope)`` when the anchor cannot pair in the band."""
+    row = db_conn.execute(f"{_BAND_ROW_SQL} WHERE catalog = ? AND name = ?",
+                          (resolved[0], resolved[1])).fetchone()
+    anchor = {"catalog": resolved[0], "name": resolved[1]}
+    if not band_covered(row[4], row[5], band):
+        return None, error_envelope(
+            _TOOL, "wavelength_out_of_range",
+            "band outside the anchor's catalog [min_wave, max_wave] band",
+            anchor=anchor, band=list(band), min_wave=row[4], max_wave=row[5],
+        )
+    t = _band_tuple(row, band)
+    if t is None:
+        return None, error_envelope(
+            _TOOL, "anchor_no_dispersion",
+            "anchor has no computable dispersion over the band (unknown formula, invalid "
+            "coefficient data, or an index that changes too little across the band to resolve), "
+            "so it can pair with nothing",
+            anchor=anchor, band=list(band),
+        )
+    return t, None
+
+
+def _resolve_anchor(db_conn, anchor, anchor_catalog, catalogs, band=None):
     """Resolve the anchor glass (returns ``(row, None)`` or ``(None, envelope)``).
 
     The row is ``(catalog, name, vd, pg_f, nd, pg_f_valid, vd_present, nd_valid, tce,
@@ -251,7 +329,7 @@ def _resolve_anchor(db_conn, anchor, anchor_catalog, catalogs):
         candidates = [candidate_entry(r[0], r[1], r[2], r[5], r[7]) for r in rows]
         return None, error_envelope(
             _TOOL, "ambiguous_glass",
-            ambiguous_message("anchor name", len(candidates), "anchor_catalog"),
+            ambiguous_message("anchor name", len(candidates), "anchor_catalog", band),
             anchor=anchor, candidates=candidates, candidate_count=len(candidates),
         )
     return rows[0], None
@@ -276,6 +354,21 @@ _PAIR_CAVEAT = (
 )
 
 
+_PAIR_CAVEAT_BAND = (
+    "Band mode: every number is over the band given, with n at band_center. "
+    "secondary_per_focal, power_sum and petzval_per_power are exact for a thin "
+    "cemented doublet in air: a guide to which pairs are worth a trial, not a "
+    "forecast for a given lens. All dimensionless. "
+    "secondary_per_focal: band_center focus minus the common band_short and band_long "
+    "focus = secondary_per_focal x f_e, with f_e that common focal length; nearer zero "
+    "means less secondary colour across the band. power_sum: the two elements' absolute "
+    "powers summed, over the doublet's band_center power; lower means weaker elements. "
+    "petzval_per_power: Petzval radius = -f_c / petzval_per_power, with f_c the "
+    "band_center focal length (f_c = (1 + secondary_per_focal) x f_e); smaller in "
+    "magnitude means a flatter field."
+)
+
+
 def _pair_numbers(a, b):
     """The three thin-doublet numbers of two ``(catalog, name, vd, pg_f, nd)`` tuples.
 
@@ -296,13 +389,15 @@ def _pair_numbers(a, b):
         return none
     return {
         "secondary_per_focal": (a[3] - b[3]) / dv,
-        "power_sum": (a[2] + b[2]) / abs(dv),
+        "power_sum": (abs(a[2]) + abs(b[2])) / abs(dv),   # a band V can be negative
         "petzval_per_power": (a[2] / a[4] - b[2] / b[4]) / dv,
     }
 
 
-def _pair_dict(a, b, delta_vd, delta_pg_f, score, anchor_row=None):
-    """Build one result pair dict with the HIGHER-Vd glass as ``a`` for stability."""
+def _pair_dict(a, b, delta_vd, delta_pg_f, score, anchor_row=None, band=False):
+    """Build one result pair dict with the HIGHER-Vd glass as ``a`` for stability.
+
+    With ``band`` the tuples carry band numbers, and the keys say so."""
     # Canonical orientation: the higher-Vd (crown-ish) glass first is a stable,
     # readable convention. a/b are (catalog, name, vd, pg_f, nd) tuples.
     if a[2] < b[2]:
@@ -310,11 +405,13 @@ def _pair_dict(a, b, delta_vd, delta_pg_f, score, anchor_row=None):
     # delta_tce = tce(second) - tce(first), the anchor first when there is one; None if either is unknown.
     first, second = (b, a) if anchor_row and (b[0], b[1]) == anchor_row[:2] else (a, b)
     delta_tce = None if None in (first[5], second[5]) else round(second[5] - first[5], 3)
+    v, p, n, dv, dp = (("v_band", "p_band", "n_center", "delta_v_band", "delta_p_band") if band
+                       else ("vd", "pg_f", "nd", "delta_vd", "delta_pg_f"))
     return {
-        "a": {"catalog": a[0], "name": a[1], "vd": a[2], "pg_f": a[3], "nd": a[4]},
-        "b": {"catalog": b[0], "name": b[1], "vd": b[2], "pg_f": b[3], "nd": b[4]},
-        "delta_vd": delta_vd,
-        "delta_pg_f": delta_pg_f,
+        "a": {"catalog": a[0], "name": a[1], v: a[2], p: a[3], n: a[4]},
+        "b": {"catalog": b[0], "name": b[1], v: b[2], p: b[3], n: b[4]},
+        dv: delta_vd,
+        dp: delta_pg_f,
         "score": score,
         "delta_tce": delta_tce,
         **_pair_numbers(a, b),
@@ -380,6 +477,94 @@ def _emit_pairs(eligible, cluster_ids, max_delta_pg_f, min_delta_vd, anchor_row)
     return pairs
 
 
+def _top_pairs(eligible, cluster_ids, max_delta_p, min_delta_v, anchor_row, keep):
+    """Band mode's pairing: the best ``keep`` distinct physical pairs, found in one bounded scan.
+
+    A narrow band puts nearly every glass's p_band inside the pairing window, so the full pair
+    list of ``_emit_pairs`` can run to millions. This keeps at most ``keep`` candidates, one per
+    unordered pair of identity clusters, ranked by (score descending, then the a and b catalog
+    and name), and builds result dicts only for those. Returns ``(pairs, truncated)``;
+    ``truncated`` is True exactly when more than ``keep`` distinct physical pairs qualified.
+
+    Skip rule: a pair's score is at most its V gap, so once ``keep`` pairs are held and the
+    result is known to be truncated, a glass whose widest V gap inside its window (the window's
+    running min and max V) is below the worst kept score is not scanned. Anchored, only the
+    anchor's own pairs are scanned.
+    """
+    best = {}               # cluster key -> (rank, i, j, delta_v, delta_p, score)
+    worst = None            # cluster key of the worst kept rank, None when stale
+    truncated = False
+    n = len(eligible)
+    anchor_at = (None if anchor_row is None else
+                 next(k for k, r in enumerate(eligible) if r[:2] == anchor_row[:2]))
+    lo_q, hi_q = deque(), deque()     # window [i+1, hi): indices with increasing / decreasing V
+    hi = 0
+    for i in range(n):
+        cat_i, name_i, v_i, p_i = eligible[i][:4]
+        if hi < i + 1:
+            hi = i + 1
+        while hi < n and (eligible[hi][3] - p_i) <= max_delta_p:
+            v = eligible[hi][2]
+            while lo_q and eligible[lo_q[-1]][2] >= v:
+                lo_q.pop()
+            lo_q.append(hi)
+            while hi_q and eligible[hi_q[-1]][2] <= v:
+                hi_q.pop()
+            hi_q.append(hi)
+            hi += 1
+        while lo_q and lo_q[0] <= i:
+            lo_q.popleft()
+        while hi_q and hi_q[0] <= i:
+            hi_q.popleft()
+        if not lo_q:
+            continue
+        if anchor_at is not None and i != anchor_at and not (i < anchor_at < hi):
+            continue
+        if truncated and len(best) >= keep:
+            if worst is None:
+                worst = max(best, key=lambda k: best[k][0])
+            reach = max(eligible[hi_q[0]][2] - v_i, v_i - eligible[lo_q[0]][2])
+            if reach < -best[worst][0][0]:
+                continue
+        for j in (range(i + 1, hi) if anchor_at is None or i == anchor_at else (anchor_at,)):
+            cat_j, name_j, v_j, p_j = eligible[j][:4]
+            if cluster_ids[i] == cluster_ids[j] or (cat_i == cat_j and name_i == name_j):
+                continue
+            delta_v = abs(v_i - v_j)
+            if delta_v < min_delta_v:
+                continue
+            if anchor_row is not None and (cat_i, name_i) != anchor_row[:2] \
+                    and (cat_j, name_j) != anchor_row[:2]:
+                continue
+            delta_p = abs(p_i - p_j)
+            score = _score(delta_v, delta_p)
+            a, b = (eligible[j], eligible[i]) if v_i < v_j else (eligible[i], eligible[j])
+            rank = (-score, a[0], a[1], b[0], b[1])
+            key = frozenset((cluster_ids[i], cluster_ids[j]))
+            entry = (rank, i, j, delta_v, delta_p, score)
+            cur = best.get(key)
+            if cur is not None:
+                if rank < cur[0]:
+                    best[key] = entry
+                    worst = None
+                continue
+            if len(best) < keep:
+                best[key] = entry
+                worst = None
+                continue
+            truncated = True
+            if worst is None:
+                worst = max(best, key=lambda k: best[k][0])
+            if rank < best[worst][0]:
+                del best[worst]
+                best[key] = entry
+                worst = None
+    kept = sorted(best.values())
+    pairs = [_pair_dict(eligible[i], eligible[j], dv, dp, score, anchor_row, True)
+             for _rank, i, j, dv, dp, score in kept]
+    return pairs, truncated
+
+
 def _dedupe_by_physical_pair(pairs):
     """Collapse result-pairs that are the SAME unordered pair of PHYSICAL glasses.
 
@@ -407,7 +592,7 @@ def _dedupe_by_physical_pair(pairs):
     return out
 
 
-def _build_pool(db_conn, catalogs, excluded, anchor_row, max_delta_pg_f, min_delta_vd):
+def _build_pool(db_conn, catalogs, excluded, anchor_row, max_delta_pg_f, min_delta_vd, loaded=None):
     """Build the pairing pool; return ``(pool, left_out_kinds, unclassified)``.
 
     The pool is the pair-eligible rows inside the ``catalogs`` set whose kind is not in
@@ -415,9 +600,10 @@ def _build_pool(db_conn, catalogs, excluded, anchor_row, max_delta_pg_f, min_del
     the pool is sorted by pg_f; the anchor is never left out and never counted). The
     counts are of ROWS, taken before the physical-glass de-duplication; in anchored
     mode only rows that pass the anchor's two numeric gates are counted, for
-    ``left_out`` and for ``unclassified`` alike.
+    ``left_out`` and for ``unclassified`` alike. ``loaded`` is band mode's pair-eligible rows
+    (sorted by p_band); without it the visible pair-eligible rows are loaded here.
     """
-    eligible = _load_pair_eligible(db_conn, catalogs)
+    eligible = _load_pair_eligible(db_conn, catalogs) if loaded is None else loaded
     pool = []
     left_out_kinds = {}
     unclassified = 0
@@ -449,11 +635,22 @@ def find_glass_pair(db_conn, params):
 
     See the module docstring for the full contract + the sliding-window algorithm.
     """
+    band = resolve_band(params)
+    # The limits name the numbers they limit: the visible names without a band, the band names with one.
+    limit_names = (("max_delta_p_band", "min_delta_v_band") if band is not None
+                   else ("max_delta_pg_f", "min_delta_vd"))
+    other = (("max_delta_pg_f", "min_delta_vd") if band is not None
+             else ("max_delta_p_band", "min_delta_v_band"))
+    wrong = [k for k in other if k in params]
+    if wrong:
+        why = ("limit the visible vd/pg_f; with a band use max_delta_p_band / min_delta_v_band"
+               if band is not None else "need a band: give band_short, band_center and band_long (micrometres)")
+        raise ToolParamError(f"{', '.join(wrong)}: these {why}")
     max_delta_pg_f = _validate_positive_number(
-        "max_delta_pg_f", params.get("max_delta_pg_f"), _DEFAULT_MAX_DELTA_PG_F
+        limit_names[0], params.get(limit_names[0]), _DEFAULT_MAX_DELTA_PG_F
     )
     min_delta_vd = _validate_positive_number(
-        "min_delta_vd", params.get("min_delta_vd"), _DEFAULT_MIN_DELTA_VD
+        limit_names[1], params.get(limit_names[1]), _DEFAULT_MIN_DELTA_VD
     )
     limit = _resolve_limit(params)
     catalogs = normalize_catalogs(params.get("catalog"))
@@ -467,11 +664,15 @@ def find_glass_pair(db_conn, params):
     anchor = params.get("anchor")
     if anchor is not None:
         resolved, envelope = _resolve_anchor(
-            db_conn, anchor, anchor_catalog, catalogs
+            db_conn, anchor, anchor_catalog, catalogs, band
         )
         if envelope is not None:
             return envelope
-        if not resolved[9]:
+        if band is not None:
+            anchor_row, envelope = _band_anchor(db_conn, resolved, band)
+            if envelope is not None:
+                return envelope
+        elif not resolved[9]:
             a_vd, a_pgf, a_pgf_valid, a_vd_present, a_nd_valid = (
                 resolved[2], resolved[3], resolved[5], resolved[6], resolved[7]
             )
@@ -496,17 +697,22 @@ def find_glass_pair(db_conn, params):
                 vd=a_vd, pg_f=a_pgf, pg_f_valid=bool(a_pgf_valid), nd_valid=bool(a_nd_valid),
                 pairable_in=pairable,
             )
-        anchor_row = (resolved[0], resolved[1], resolved[2], resolved[3], resolved[4], resolved[8])
+        else:
+            anchor_row = (resolved[0], resolved[1], resolved[2], resolved[3], resolved[4], resolved[8])
 
+    loaded, unavailable = (None, 0) if band is None else _load_band_eligible(db_conn, catalogs, band)
     eligible, left_out_kinds, unclassified = _build_pool(
-        db_conn, catalogs, excluded, anchor_row, max_delta_pg_f, min_delta_vd
+        db_conn, catalogs, excluded, anchor_row, max_delta_pg_f, min_delta_vd, loaded
     )
     cluster_ids = _assign_identity_clusters(eligible)
 
-    pairs = _emit_pairs(
-        eligible, cluster_ids, max_delta_pg_f, min_delta_vd, anchor_row
-    )
-    pairs = _dedupe_by_physical_pair(pairs)
+    if band is not None:
+        pairs, truncated = _top_pairs(
+            eligible, cluster_ids, max_delta_pg_f, min_delta_vd, anchor_row, limit
+        )
+    else:
+        pairs = _emit_pairs(eligible, cluster_ids, max_delta_pg_f, min_delta_vd, anchor_row)
+        pairs = _dedupe_by_physical_pair(pairs)
     # Rank by score descending; tiebreak on names for determinism.
     pairs.sort(
         key=lambda p: (
@@ -515,7 +721,8 @@ def find_glass_pair(db_conn, params):
         )
     )
 
-    truncated = len(pairs) > limit
+    if band is None:
+        truncated = len(pairs) > limit
     pairs = pairs[:limit]
 
     result = {
@@ -523,13 +730,16 @@ def find_glass_pair(db_conn, params):
         "pairs": pairs,
         "pair_count": len(pairs),
         "truncated": truncated,
-        "criterion": "matched_pgf_max_dvd",
+        "criterion": "matched_p_band_max_dv_band" if band is not None else "matched_pgf_max_dvd",
         "match_kind": "pair",
-        "max_delta_pg_f": max_delta_pg_f,
-        "min_delta_vd": min_delta_vd,
+        limit_names[0]: max_delta_pg_f,
+        limit_names[1]: min_delta_vd,
         "left_out": sum(left_out_kinds.values()),
-        "caveat": _PAIR_CAVEAT,
+        "caveat": _PAIR_CAVEAT_BAND if band is not None else _PAIR_CAVEAT,
     }
+    if band is not None:
+        result["band"] = list(band)
+        result["band_unavailable"] = unavailable
     if left_out_kinds:
         result["left_out_kinds"] = left_out_kinds
     if unclassified:
@@ -549,7 +759,14 @@ FIND_GLASS_PAIR_SPEC = ToolSpec(
         "number (large |delta-Vd|), the doublet condition for cancelling secondary "
         "spectrum. Optionally anchor on one named glass to get its best partners; "
         "tune with max_delta_pg_f (the partial-dispersion mismatch limit) and "
-        "min_delta_vd (the minimum Abbe separation). "
+        "min_delta_vd (the minimum Abbe separation). Vd and Pg,F are visible-band numbers "
+        "(lines d, F, C, g). For a lens outside the visible give band_short, band_center and "
+        "band_long in um (all three): pairs are then made on v_band = (n_center - 1) / (n_short - "
+        "n_long) and p_band = (n_short - n_center) / (n_short - n_long), the limits are "
+        "max_delta_p_band and min_delta_v_band (the visible names are refused with a band), a glass "
+        "whose formula range does not cover the band, or whose V and P cannot be computed there, "
+        "cannot pair (counted in band_unavailable), and an anchor that does not cover it is refused "
+        "(wavelength_out_of_range). "
         "catalog takes one catalog or a comma-separated whitelist such as "
         "SCHOTT,OHARA; a name that matches no catalog is refused. By default the "
         "known non-lens kinds are left out: exclude lists the kinds to leave out "
@@ -561,8 +778,9 @@ FIND_GLASS_PAIR_SPEC = ToolSpec(
         "secondary_per_focal, power_sum and petzval_per_power for a thin cemented "
         "doublet of the pair, and delta_tce (thermal expansion of the second glass minus "
         "the first, the anchor first; null when either is unknown); read caveat in the result. Gotcha: an ambiguous bare anchor name returns an "
-        "ambiguous_glass candidate list - qualify the catalog; an anchor whose row has no "
-        "computed Vd/Pg,F or valid nd is refused (anchor_no_dispersion). See find_glasses to "
+        "ambiguous_glass candidate list - qualify the catalog; without a band, an anchor whose row "
+        "has no computed Vd/Pg,F or valid nd is refused (anchor_no_dispersion), and with one, an "
+        "anchor whose band numbers cannot be computed is. See find_glasses to "
         "window-search single glasses. See lookup_glass for one glass's full data."
     ),
     kind="glass",
@@ -574,6 +792,11 @@ FIND_GLASS_PAIR_SPEC = ToolSpec(
         "exclude": "string",
         "anchor": "string",
         "anchor_catalog": "string",
+        "band_short": "number",
+        "band_center": "number",
+        "band_long": "number",
+        "max_delta_p_band": "number",
+        "min_delta_v_band": "number",
     },
 )
 

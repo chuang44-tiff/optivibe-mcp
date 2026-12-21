@@ -22,6 +22,10 @@ THERMAL_KEEP = ("housing", "units", "nominal_c", "range_c", "rows", "worst", "no
                 "prescription_changed", "merit_before", "merit_after", "merit_note", "focus_table", "warning",
                 "error_family", "reason", "error")
 YIELD_MAX = 200
+PERF_MAX = 200                                      # reads kept in the MTF series
+FIELDS_RE = re.compile(r"'field_type': '([A-Za-z]+)', 'fields': (\[\[[0-9eE.+\-, \[\]]*\]\])")      # the field type and its [x, y, weight] rows in a lens_spec return (first 2000 chars of it)
+PERF_SNAP = ("mtf", "spot", "dist", "ri", "efl", "wfno", "merit")           # the snapshot reads the performance table shows with the lens they were read on (a saved id, or None)
+WAVES_RE = re.compile(r"'wavelengths': (\[\[[0-9eE.+\-, \[\]]*\]\])")      # the [um, weight] list in a lens_spec return (first 2000 chars of it)
 YIELD_MODES = {"gauge": "gauge", "quick_yield": "qy"}
 GATE = {"png": 5.0, "zmx": 2.0, "trail": 2.0, "bounds": 2.0}          # minimum file age in seconds before an open
 BRIEF_NAMES = ("PROMPT.md", "brief.md")             # the only names /api/brief ever opens, first present wins, in the run folder only
@@ -367,6 +371,68 @@ def finite(v):
         return None
 
 
+def mtf_read(res):
+    """({freq key: [min(T, S) per field]}, field count, sampling grid, sampling_too_low) of one ok get_mtf return, or None.
+    The diffraction-limit series is dropped by its index. A frequency with any non-finite T or S is left out whole; no frequency left = None.
+    A return that says config_evaluated is not 1 is another configuration's read: None."""
+    if not isinstance(res, dict) or ("config_evaluated" in res and res["config_evaluated"] != 1):
+        return None
+    ser = res.get("series")
+    if not isinstance(ser, list):
+        return None
+    if res.get("diffraction_limit_shown") is True:
+        ser = [x for x in ser if not (isinstance(x, dict) and x.get("index") == res.get("diffraction_limit_series"))]
+    fields = []
+    for x in ser:
+        at = x.get("at") if isinstance(x, dict) else None
+        if not isinstance(at, list) or not at:
+            return None
+        row = {}
+        for a in at:
+            f, t, g = (finite(a.get(k)) if isinstance(a, dict) else None for k in ("frequency", "tangential", "sagittal"))
+            row["%g" % f if f is not None else None] = min(t, g) if t is not None and g is not None else None
+        fields.append(row)
+    if not fields:
+        return None
+    keys = [k for k in fields[0] if k is not None and all(f.get(k) is not None for f in fields)]
+    if not keys:
+        return None
+    sm = res.get("sampling") if isinstance(res.get("sampling"), dict) else {}
+    esc = sm.get("escalation") if isinstance(sm.get("escalation"), list) and sm.get("escalation") else [{}]
+    grid = sm.get("applied") if isinstance(sm.get("applied"), int) and not isinstance(sm.get("applied"), bool) else None
+    return {k: [f[k] for f in fields] for k in keys}, len(fields), grid, bool(isinstance(esc[-1], dict) and esc[-1].get("sampling_too_low") is True)
+
+
+def targets_of(b):
+    """(targets, error) from a parsed bounds.json: the validated `targets` block (schema 1), or (None, message) for a schema this viewer does not read.
+    Every key is judged alone: a malformed one drops that one target. No `targets` key (or no dict) is (None, None)."""
+    t = b.get("targets") if isinstance(b, dict) else None
+    if not isinstance(t, dict):
+        return None, None
+    sc = t.get("schema")
+    if isinstance(sc, bool) or not isinstance(sc, int):
+        return None, "targets has no usable schema"
+    if sc != 1:
+        return None, "targets schema %d not supported" % sc
+    fl = t.get("fields")
+    fields = [finite(x) for x in fl] if isinstance(fl, list) and 0 < len(fl) <= 40 else None
+    fields = fields if fields and all(x is not None for x in fields) else None
+    unit = t.get("field_unit")
+    mtf = []
+    for e in (t.get("mtf") if isinstance(t.get("mtf"), list) else [])[:4]:
+        f = finite(e.get("frequency")) if isinstance(e, dict) else None
+        fv = e.get("floors") if isinstance(e, dict) else None
+        fv = [finite(x) for x in fv] if isinstance(fv, list) and 0 < len(fv) <= 40 else finite(fv)
+        ok = f is not None and f > 0 and fv is not None and (all(x is not None and 0 <= x <= 1 for x in fv) if isinstance(fv, list) else 0 <= fv <= 1)
+        if ok and not (isinstance(fv, list) and fields and len(fv) != len(fields)):
+            mtf.append({"key": "%g" % f, "frequency": f, "floors": fv})
+    pos = lambda v, hi=None: finite(v) if finite(v) is not None and finite(v) > 0 and (hi is None or finite(v) <= hi) else None
+    n = len(fields) if fields else next((len(e["floors"]) for e in mtf if isinstance(e["floors"], list)), None)
+    return {"lead": t.get("lead") if t.get("lead") in ("mtf", "rwce", "strehl") else None, "fields": fields, "field_unit": unit[:40] if isinstance(unit, str) else None,
+            "n": n, "mtf": mtf, "wavelength_um": pos(t.get("wavelength_um")), "distortion_max_pct": pos(t.get("distortion_max_pct")),
+            "relative_illumination_min": pos(t.get("relative_illumination_min"), 1)}, None
+
+
 class Metrics:
     def __init__(self):
         self.edits, self.snap, self.base, self.per_cand, self.cand_path = 0, {}, "?", {}, {}
@@ -374,6 +440,10 @@ class Metrics:
         self.calls, self.n_rows, self.first_ts, self.last_ts = [], 0, None, None
         self.anchor, self.rv, self.cdirs, self.thermal, self.n_thermal = None, {}, set(), [], 0
         self.yields, self.n_yield = [], 0
+        self.mtf, self.mtf_n, self.mtf_seg = [], None, 0          # the MTF series; the field count of the last kept read; the segment number (a count change starts a new one)
+        self.fields, self.loads, self.loaded, self.cur_save = None, 0, None, None         # the field list in force ({"type", "y"}) as a row stated it; the load_design count; what the last load_design named ({"ref", "edits", "seq"})
+        self.prior = {}                                             # round 4: the newest snapshot read of each metric taken before the last load_design (the page dims it when nothing newer exists)
+        self.waves, self.waves_assumed = None, False                # the wavelength list in force (um, in index order), and whether a load_design may have changed it
 
     def apply(self, r, who="main"):
         tool = r["call"].split("(")[0]
@@ -391,7 +461,7 @@ class Metrics:
                 self.yields.append(ye)
                 del self.yields[:-YIELD_MAX]
                 self.n_yield += 1
-        res = lit(r.get("result_repr")) if tool in ("optimize", "analyze_strehl", "get_first_order", "save_candidate") and status == "ok" else None
+        res = lit(r.get("result_repr")) if tool in ("optimize", "analyze_strehl", "get_first_order", "save_candidate", "get_mtf", "get_spot", "analyze_distortion", "analyze_relative_illumination", "set_wavelength", "set_field") and status == "ok" else None
         res = res if isinstance(res, dict) else {}
         self.n_rows += 1
         self.first_ts = self.first_ts if self.first_ts is not None else t
@@ -406,7 +476,9 @@ class Metrics:
             cut = CUT_TAIL.search(logged) is not None                  # a cut return may have lost its flag: owner's ruling, a cut is a change
             unparsed_changed = lit(logged) is None and at_envelope_top(logged, "'design_untouched': False")   # e.g. a bare inf in the differences
             if gone or cut or unparsed_changed or (th is not None and th.get("design_untouched", True) is not True):
-                self.edits += 1                      # the lens is no longer proven to be the one before this call
+                self.edits += 1
+                if tool in ("apply_lens_spec", "set_field", "load_design"):
+                    self.fields = None                           # a refused call that changed the lens may have changed its field list: no list is in force                      # the lens is no longer proven to be the one before this call
             return
         args = lit(r.get("args")) or {}
         stamp = lambda v: {"v": v, "stamp": self.edits, "seq": r["seq"], "ts": r["ts"]}
@@ -415,9 +487,25 @@ class Metrics:
             if any(w in tool for w in ("operand", "merit", "constraint")):
                 self.trend["merit_edits"].append(t)
         rr = r.get("result_repr") or ""
+        if tool == "set_wavelength":
+            self.set_waves([w.get("value") for w in res.get("wavelengths", []) if isinstance(w, dict)] if isinstance(res.get("wavelengths"), list) else None)
+        elif tool in ("apply_lens_spec", "read_lens_spec"):
+            m = WAVES_RE.search(rr[:2000])
+            self.set_waves([w[0] for w in lit(m.group(1)) or [] if isinstance(w, list) and w] if m else None)
+            m = FIELDS_RE.search(rr[:2000])
+            self.fields = None if tool == "apply_lens_spec" else self.fields      # an apply that states no list parsed here leaves none in force (a read that states none leaves the one before: it changes nothing)
+            if m:
+                self.set_fields(m.group(1), [f[1] for f in lit(m.group(2)) or [] if isinstance(f, list) and len(f) > 1])
+        elif tool == "set_field":
+            self.fields = None                                        # a return that states no usable list leaves none in force
+            fl = res.get("fields")
+            self.set_fields(res.get("field_type"), [f.get("y") for f in fl if isinstance(f, dict)] if isinstance(fl, list) else None)
+        elif tool == "load_design" and self.waves is not None:
+            self.waves_assumed = True                              # the list is carried over, not read
         if tool == "save_candidate":
             m = SAVE_ID.match(rr)
             self.anchor = (("id", cid(m.group(1), int(m.group(2)))), self.edits) if m else None
+            self.cur_save = {"ref": self.anchor[0], "edits": self.edits, "seq": r["seq"]} if m and self.loads else None      # a save after a load names the lens now in hand
             d = CAND_DIR.search(rr[:1200])
             if d:
                 self.cdirs.add(logged_path(d.group(1)))
@@ -432,13 +520,20 @@ class Metrics:
                 live = self.anchor is not None and self.anchor[1] == self.edits
                 self.rv[(m.group(1), m.group(2))] = (self.anchor[0] if live else None, self.n_rows)
         if tool == "load_design":
+            self.prior.update(self.snap)
             self.snap = {}
+            self.fields = None                                        # the list the lens file holds now is not one a row stated
+            self.loads += 1
+            mf = SYS_FILE.search(rr[:1500])
+            self.loaded = {"ref": self.anchor[0] if self.anchor is not None else None, "edits": self.edits, "seq": r["seq"],
+                           "file": mf.group(1).replace("\\\\", "\\") if mf else None}      # the file as logged (unfolded): the viewer reads it only when it lies under the run
+            self.cur_save = None
             p, b = args.get("path"), args.get("best")
             self.base = os.path.basename(str(p).replace("\\", "/")) if p else ("BEST %s" % b if b else "?")
             if who == "main":
                 self.trend["breaks"].append(t)
         elif tool == "optimize" and finite(res.get("merit_after")) is not None:
-            self.snap["merit"] = stamp(res["merit_after"])
+            self.snap["merit"] = dict(stamp(res["merit_after"]), lens=self.live_ref())
             if who == "main":
                 self.trend["merit"].append([t, res["merit_after"], r["seq"]])
         elif tool == "analyze_strehl" and "'fields': 'all'" in (r.get("args") or ""):
@@ -446,19 +541,73 @@ class Metrics:
             if vals and all(v is not None for v in vals):             # one degraded field voids the whole read: no partial minimum
                 self.snap["strehl"] = stamp(vals)
                 self.trend["strehl"].append([t, min(vals), r["seq"], who == "sub", self.base])
+        elif tool == "get_mtf":
+            mr = mtf_read(res)
+            if mr is not None:
+                vals, n, grid, low = mr
+                self.mtf_seg += self.mtf_n is not None and n != self.mtf_n          # a field-count change breaks the line
+                self.mtf_n = n
+                live = self.anchor[0] if self.anchor is not None and self.anchor[1] == self.edits else None
+                fi = self.fields if self.fields and len(self.fields["y"]) == n else None      # the list in force at this read, when a row stated one of this count
+                self.mtf.append({"t": t, "seq": r["seq"], "ts": r["ts"], "stamp": self.edits, "seg": self.mtf_seg, "lens": live, "grid": grid, "low": low, "v": vals, "fields": fi, "ld": self.loads})
+                del self.mtf[:-PERF_MAX]
+                self.snap["mtf"] = dict(stamp({"f": vals, "n": n, "grid": grid, "low": low, "fields": fi}), lens=live)
+        elif tool == "get_spot" and "per_wave" not in (r.get("args") or "") and "'field'" not in (r.get("args") or ""):
+            sp = res.get("spots")
+            rms = [finite(x.get("rms")) if isinstance(x, dict) and x.get("valid") is True and x.get("traced") is True else None for x in sp] if isinstance(sp, list) else []
+            if res.get("rms_reference") == "polychromatic" and rms and all(x is not None for x in rms):
+                self.snap["spot"] = dict(stamp({"max": max(rms), "field": rms.index(max(rms)) + 1, "n": len(rms)}), lens=self.live_ref())
+        elif tool == "analyze_distortion":
+            pf = res.get("per_field")
+            vs = [finite(x.get("value")) for x in pf if isinstance(x, dict)] if isinstance(pf, list) else []
+            vs = [abs(x) for x in vs if x is not None]
+            mx = max(vs) if vs else (abs(finite(res.get("max_distortion_percent"))) if finite(res.get("max_distortion_percent")) is not None else None)
+            if mx is not None:
+                self.snap["dist"] = dict(stamp(dict({"max": mx}, **self.wave_of(res))), lens=self.live_ref())
+        elif tool == "analyze_relative_illumination":
+            mi = finite(res.get("min_relative_illumination"))
+            if mi is not None and 0 <= mi <= 1:
+                self.snap["ri"] = dict(stamp(dict({"min": mi}, **self.wave_of(res))), lens=self.live_ref())
         elif tool == "get_first_order":
             h = res.get("headline") or {}
             for k, src in (("efl", "effective_focal_length"), ("wfno", "working_f_number")):
                 if finite(h.get(src)) is not None:                    # a missing or non-finite value is no measurement: the page shows a dash, never 0
-                    self.snap[k] = stamp(finite(h.get(src)))
+                    self.snap[k] = dict(stamp(finite(h.get(src))), lens=self.live_ref())
         elif tool == "save_candidate" and res.get("design_name") is not None:
             self.per_cand[cid(res["design_name"], res["seq"])] = {k: {"v": v["v"], "seq": v["seq"], "ts": v["ts"], "since": 0}
                                                                   for k, v in self.snap.items() if v["stamp"] == self.edits}
             self.cand_path[cid(res["design_name"], res["seq"])] = str(res.get("zmx_path") or "")      # the file these numbers were measured on
+            ref = ("id", cid(res["design_name"], res["seq"]))                  # a read with no edit since is now a read on this saved lens
+            for e in self.mtf + [self.snap[k] for k in PERF_SNAP if k in self.snap]:
+                if e["stamp"] == self.edits and e["lens"] is None:
+                    e["lens"] = ref
             self.base = os.path.basename(str(res.get("zmx_path", "")).replace("\\", "/")) or self.base
 
+    def live_ref(self):
+        """The anchor ref of the lens as it stands (a saved lens with no edit since), or None."""
+        return self.anchor[0] if self.anchor is not None and self.anchor[1] == self.edits else None
+
+    def set_waves(self, vals):
+        """The wavelength list (um, index order) a row states. A list with a non-finite or non-positive entry is not taken."""
+        ws = [finite(v) for v in vals] if isinstance(vals, list) else []
+        if ws and all(w is not None and w > 0 for w in ws):
+            self.waves, self.waves_assumed = ws, False
+
+    def set_fields(self, ftype, ys):
+        """The field list in force (type, y values) as a row states it. A list with a non-finite entry is not taken."""
+        ys = [finite(y) for y in ys] if isinstance(ys, list) else []
+        if ys and all(y is not None for y in ys) and isinstance(ftype, str) and len(ys) <= 40:
+            self.fields = {"type": ftype[:40], "y": ys}
+
+    def wave_of(self, res):
+        """{"wave": index, "nm": nm, "assumed": bool} for a distortion or RI return: the result carries an index only, resolved here through the list in force."""
+        w = res.get("wave")
+        i = w if isinstance(w, int) and not isinstance(w, bool) else None
+        nm = round(self.waves[i - 1] * 1000, 1) if i is not None and self.waves and 1 <= i <= len(self.waves) else None
+        return {"wave": i, "nm": nm, "assumed": bool(nm is not None and self.waves_assumed)}
+
     def now(self):
-        out = {k: {"v": v["v"], "seq": v["seq"], "ts": v["ts"], "since": self.edits - v["stamp"]} for k, v in self.snap.items()}
+        out = {k: dict({"v": v["v"], "seq": v["seq"], "ts": v["ts"], "since": self.edits - v["stamp"]}, **({"lens": v["lens"]} if "lens" in v else {})) for k, v in self.snap.items()}
         out.update(base=self.base, refused_in_20=sum(1 for c in self.calls if c["status"] != "ok"))
         return out
 
@@ -588,9 +737,10 @@ class Viewer:
         self.lock = threading.Lock()
         self.root = self.zdir = self.log = self.tr = None
         self.metrics, self.man_key, self.man_rows, self.cands, self.live = Metrics(), None, [], [], None
-        self.parsed, self.agent_files, self.payloads = {}, {}, {}
+        self.parsed, self.agent_files, self.payloads, self._file_hit = {}, {}, {}, None
         self.windows, self.result, self.agents = [], None, []
         self.ytarget = None
+        self.tgt = (None, None)                      # the last (targets, error) read from bounds.json
 
     # -- refresh (all file work; callers hold self.lock). A file that vanishes or is locked mid-poll keeps the last good data.
     def refresh(self):
@@ -724,6 +874,10 @@ class Viewer:
             own = [o for o in mem if o is c]
             near = own or sorted(mem, key=lambda o: (abs(o["seq"] - c["seq"]), o["seq"]))[:1]
             c["png_id"] = near[0]["id"] if near else None
+            pl = self._pooled([o for o in self.cands if o["group"] == c["group"]], PERF_SNAP)      # a same-lens save also holds the numbers read on its group: only sent when a sibling adds or supersedes
+            c.pop("pooled", None)
+            if any(x["lens"] != c["id"] for x in pl.values()):
+                c["pooled"] = {k: x["lens"] for k, x in pl.items()}      # metric -> the id of the save that read it (its numbers are in that save's own metrics)
 
     def _measured_here(self, c, dirs):
         """False when the save row named this id's file in ANOTHER candidates folder of the run (same design and seq, other prescription).
@@ -795,6 +949,137 @@ class Viewer:
         v = b.get("yield_target") if isinstance(b, dict) else None
         self.ytarget = float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 1 else None      # the range first: an int such as 10**400 would overflow isfinite (NaN and inf fail the range)
         return self.ytarget
+
+    def _targets(self):
+        """(targets, error) of bounds.json's `targets` block (schema 1), read on every state through read_file under the "bounds" age gate, like
+        _yield_target: a file too young or locked keeps the last value; a missing or unreadable file is no targets."""
+        p = os.path.join(self.root, "bounds.json")
+        try:
+            dstat(p, self._dirs)
+        except OSError:
+            self.tgt = (None, None)
+            return self.tgt
+        raw = read_file(p, "bounds")
+        if raw is None:
+            return self.tgt
+        try:
+            b = json.loads(raw.decode("utf-8", "replace"))
+        except ValueError:
+            b = None
+        self.tgt = targets_of(b)
+        return self.tgt
+
+    def _perf_state(self, dirs):
+        """{"perf": ...} for a run whose lead is MTF (targets.mtf present, or get_mtf reads, and no other declared lead), else {}. The series keeps no
+        stamp: the newest read carries its `since`, and every lens ref is resolved to a candidate id here (or None: never saved)."""
+        m = self.metrics
+        tg, err = self._targets()
+        lead = tg.get("lead") if tg else None
+        mt = tg["mtf"] if tg and tg["mtf"] else []
+        if (lead not in (None, "mtf")) or not (mt or m.mtf):
+            return {}
+        if mt:
+            keys = [e["key"] for e in mt]
+        else:
+            cnt = collections.Counter(k for e in m.mtf for k in e["v"])
+            keys = [k for k, _ in sorted(cnt.items(), key=lambda kv: (-kv[1], float(kv[0])))][:2]
+        pub = lambda e: {k: e[k] for k in ("t", "seq", "ts", "seg", "grid", "low", "v", "fields")}
+        series = [dict(pub(e), lens=self._lens_id(e["lens"], dirs)) for e in m.mtf]
+        last = dict(series[-1], since=m.edits - m.mtf[-1]["stamp"]) if m.mtf and m.mtf[-1]["ld"] == m.loads else None      # a read from before the last load_design is no read of the lens now loaded
+        if last is None and m.loaded is not None:
+            last = self._loaded_mtf(dirs)
+        prior = self._prior_reads(series, last, dirs)
+        return {"perf": {**({"prior": prior} if prior else {}), "lead": "mtf", "lead_source": "bounds" if mt else "reads", "freqs": keys, "targets": tg, "targets_err": err,
+                         "series": {"mtf": series}, "latest": last, "loaded": m.loads > 0}}
+
+    def _prior_reads(self, series, last, dirs):
+        """Round 4: after a load_design, the newest read of each metric from before it, for the default view only: {"load": seq of the last load, "mtf": a series
+        entry or None, "now": {metric: read}}. A metric the current lens (or an identical saved one) has its own read of is not listed: the page reads own and
+        pooled first. None when nothing was loaded or nothing earlier exists. Each read carries `since` (the edits since it was read) and `lens` (a saved id or None)."""
+        m = self.metrics
+        mt = dict(series[-1], since=m.edits - m.mtf[-1]["stamp"]) if last is None and series else None
+        now = {k: dict({"v": v["v"], "seq": v["seq"], "ts": v["ts"], "since": m.edits - v["stamp"]}, lens=self._lens_id(v.get("lens"), dirs))
+               for k, v in m.prior.items() if k in PERF_SNAP and k != "mtf" and k not in m.snap}
+        return {"load": m.loaded["seq"], "mtf": mt, "now": now} if mt or now else None      # m.prior fills only at a load_design, and a read after the last load is "last", so no load means nothing here
+
+    def _same_cands(self, lens):
+        """Every saved candidate whose lens is identical to `lens` (lens_model.same_lens, the test _groups uses for "same lens as #NNN"), then the
+        members of their groups."""
+        lm = lens_model()
+        hit = {c["group"] for c in self.cands if (hl := self._lens_of(c)) is not None and lm.same_lens(lens, hl)}
+        return [c for c in self.cands if c["group"] in hit]
+
+    def _file_lens(self, path):
+        """The parsed lens of a logged load_design file, only when it lies under the run folder; read like a candidate (dstat, read_file under the
+        age gate, parse_zmx), cached by (path, mtime_ns, size). None when outside the run, not readable now, or not a lens. A None is never cached."""
+        if not path or not self.root:
+            return None
+        p = os.path.normpath(path)
+        root = os.path.normcase(os.path.normpath(self.root))
+        if not p.lower().endswith(".zmx") or not os.path.isabs(p) or not os.path.normcase(p).startswith(root.rstrip(os.sep) + os.sep):
+            return None
+        try:
+            st = dstat(p, self._dirs)
+        except OSError:
+            return None
+        key = (p, st.st_mtime_ns, st.st_size)
+        if self._file_hit and self._file_hit[0] == key:
+            return self._file_hit[1]
+        raw = read_file(p, "trail")
+        try:
+            lens = lens_model().parse_zmx(raw) if raw is not None else None
+        except ValueError:
+            lens = None
+        if lens is not None:
+            self._file_hit = (key, lens)
+        return lens
+
+    def _current_pool(self, dirs):
+        """(members, edits) of the lens in hand since the last load_design: the last save after the load, else the loaded lens (named through its saved
+        id, else by the content of its file under the run), resolved to the saved candidates that hold the same lens. edits = the edit count at that
+        event. None when nothing identical is saved."""
+        m = self.metrics
+        if m.loaded is None:
+            return None
+        cs = m.cur_save
+        ref, edits, file = (cs["ref"], cs["edits"], None) if cs else (m.loaded["ref"], m.loaded["edits"], m.loaded.get("file"))
+        c = next((c for c in self.cands if c["id"] == self._lens_id(ref, dirs)), None) if ref else None
+        mem = [o for o in self.cands if o["group"] == c["group"]] if c else []
+        if not mem and file:
+            lens = self._file_lens(file)
+            mem = self._same_cands(lens) if lens is not None else []
+        return (mem, edits) if mem else None
+
+    @staticmethod
+    def _pooled(mem, keys):
+        """{key: {"v","seq","ts","since": 0, "lens": id}}: the newest read (highest log seq) of each metric across the members, each tagged with the
+        candidate it was read on."""
+        out = {}
+        for o in mem:
+            for k in keys:
+                x = o["metrics"].get(k)
+                if isinstance(x, dict) and "v" in x and (k not in out or x["seq"] > out[k]["seq"]):
+                    out[k] = dict(x, lens=o["id"])
+        return out
+
+    def _loaded_mtf(self, dirs):
+        """The MTF read measured on the lens now in hand (any identical saved candidate), in the shape of a series entry, or None: never a read from before the load."""
+        pool, m = self._current_pool(dirs), self.metrics
+        x = self._pooled(pool[0], ("mtf",)).get("mtf") if pool else None
+        if not x or not isinstance(x.get("v"), dict):
+            return None
+        v = x["v"]
+        return {"t": ts_of(x["ts"]), "seq": x["seq"], "ts": x["ts"], "seg": 0, "grid": v.get("grid"), "low": v.get("low"), "v": v["f"], "fields": v.get("fields"),
+                "lens": x["lens"], "since": m.edits - pool[1]}
+
+    def _fill_loaded(self, now_blk, dirs):
+        """After a load_design the engine numbers are empty until a read: fill each missing one from the newest read on any saved candidate identical to the
+        lens in hand, each with its own source id, counted as stale by the edits since. Nothing comes from a read before the load."""
+        pool, m = self._current_pool(dirs), self.metrics
+        got = self._pooled(pool[0], PERF_SNAP) if pool else {}
+        for k in PERF_SNAP:
+            if now_blk.get(k) is None and k in got:
+                now_blk[k] = dict(got[k], since=m.edits - pool[1])
 
     def _lens_id(self, ref, dirs):
         """The candidate id a yield read's anchor ref names, or None: an id ref when that save was measured in this run's folder (_measured_here),
@@ -926,19 +1211,26 @@ class Viewer:
                        last_call=m.calls[-1] if m.calls else None, base_id=next((c["id"] for c in self.cands if c["filename"] == m.base), None))
         for k in ("strehl", "merit", "efl", "wfno"):
             now_blk.setdefault(k, None)
+        pdirs = {os.path.normcase(os.path.normpath(d)) for d in cand_dirs(self.root)}
+        for k in PERF_SNAP:
+            if isinstance(now_blk.get(k), dict) and "lens" in now_blk[k]:
+                now_blk[k]["lens"] = self._lens_id(now_blk[k]["lens"], pdirs)
+        perf = self._perf_state(pdirs)
+        if perf and m.loaded is not None:
+            self._fill_loaded(now_blk, pdirs)
         return {"server_now": now,
                 "run": {"name": os.path.basename(self.root), "root": self.root, "started": m.first_ts, "last_call_ts": m.last_ts, "transcript_mtime": tmt,
                         "sub_mtime": sub_mt or None, "finished": self.result is not None or os.path.exists(os.path.join(self.root, "result.json")),
                         "wall_s": (self.result or {}).get("wall_s"), "idle_s": self.idle, "design": names[-1] if names else None, "n_designs": len(names),
                         "candidates_dir": self.zdir, "n_cand_dirs": len(cand_dirs(self.root)), "n_calls": m.n_rows, "brief": self._brief_meta(), **self._past(now)},
-                "now": now_blk, "candidates": [{k: c[k] for k in PAGE_CAND} for c in self.cands], "ranked": ranked, "notes": notes,
+                "now": now_blk, "candidates": [{k: c[k] for k in PAGE_CAND if k in c} for c in self.cands], "ranked": ranked, "notes": notes,
                 "live": {k: self.live[k] for k in ("rel", "mtime", "is_trail", "cand")} if self.live else None,
                 "calls": m.calls[::-1], "messages": self.tr.msgs[::-1] if self.tr else [], "transcript": self.tr.tail.path if self.tr else None,
                 "agents": self.agents if sub_dir else None,
                 "trend": dict(m.trend, saved=saved),
                 **({"reviews": rev} if rev else {}),
                 **({"thermal": {"n": m.n_thermal, "calls": m.thermal[::-1]}} if m.n_thermal else {}),
-                **self._yield_state()}
+                **self._yield_state(), **perf}
 
     def _brief_meta(self):
         """{"name", "size", "rev"} of the run's brief (the first of BRIEF_NAMES present in the run folder, nothing else is ever opened), or None.
@@ -1038,7 +1330,7 @@ class Viewer:
 
 
 # ---------------------------------------------------------------- browse mode: the run list
-PAGE_CAND = ("id", "design", "seq", "label", "t", "verdict", "nviol", "best", "same_as_prev", "metrics", "group")      # the candidate fields run_viewer.html reads, plus group; Viewer.cands keeps the rest
+PAGE_CAND = ("id", "design", "seq", "label", "t", "verdict", "nviol", "best", "same_as_prev", "metrics", "group", "pooled")      # the candidate fields run_viewer.html reads, plus group; Viewer.cands keeps the rest
 LOG, TS = "optivibe_interactions.jsonl", re.compile(rb'"ts"\s*:\s*"([^"]+)"')
 
 

@@ -3,7 +3,7 @@
 Lens design automation for Zemax OpticStudio. The plugin installs the OptiVibe MCP server (typed OpticStudio
 tools), the design skills and the review agents, plus five hooks.
 
-Version 0.2.8. Licence: Apache-2.0. Source and issues: https://github.com/chuang44-tiff/optivibe-mcp
+Version 0.2.9. Licence: Apache-2.0. Source and issues: https://github.com/chuang44-tiff/optivibe-mcp
 
 ## Install
 
@@ -31,6 +31,7 @@ Skills:
 - `optivibe:design-compare`
 - `optivibe:design-glass-matching`
 - `optivibe:design-review`
+- `optivibe:design-starting-form`
 - `optivibe:design-tolerance-desensitize`
 - `optivibe:design-vision-review`
 - `optivibe:optimize-loop`
@@ -39,9 +40,6 @@ Skills:
 Agents:
 
 - `optivibe:aberration-reviewer`
-- `optivibe:colour-reader`
-- `optivibe:glass-search`
-- `optivibe:glass-trial-runner`
 - `optivibe:tolerance-analyst`
 - `optivibe:vision-reviewer`
 
@@ -63,7 +61,7 @@ Hooks:
    `uv`):
 
    ```
-   uvx --python 3.11 --from optivibe-mcp==0.2.8 python -m optivibe_reference.build_data --probe
+   uvx --python 3.11 --from optivibe-mcp==0.2.9 python -m optivibe_reference.build_data --probe
    ```
 
    `--probe` is required: it runs the live probes that the operand catalog is built from, and it opens OpticStudio

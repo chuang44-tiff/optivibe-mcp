@@ -281,7 +281,7 @@ def validate(params):
             raise _refuse(f"mode='quick_yield' admits compensator 'dls' (the default) only, got {_show(comp)}; "
                           "nothing was opened", "compensator_invalid")
     if not isinstance(dict.get(params, "budget"), dict):
-        raise _refuse("mode='quick_yield' needs budget={vendor, grade, element_decenter, element_tilt}; "
+        raise _refuse("mode='quick_yield' needs budget={vendor, grade, element_decenter, element_tilt} (0 turns that axis off); "
                       "nothing was opened", "budget_required")
     budget = tr._resolve_budget(params)
     trials = _int_param(params, "trials", QY_MIN_N, 1, MAX_INT32)
@@ -426,11 +426,43 @@ def check_curve(xs, ys):
                       "curve_invalid", family="tolerancing_parse")
 
 
-def run_record(xs, ys, threshold):
-    """The derived numbers of ONE analysis' curve."""
+INTERVAL_BASIS_P90 = ("order-statistic ranks at N trials, read from the cumulative curve: the exact-tail 95 % ranks (l, u) of the "
+                      "P90 of N trials (the ranks every p90_interval in this tool uses), each read off the curve at cumulative "
+                      "fraction rank/N by linear interpolation between its points; N is the Quick Yield trial count")
+
+
+def p90_interval_from_curve(xs, ys, n):
+    """The order-statistic 95 % interval for the P90 of ``n`` trials, read from one cumulative curve (D13).
+
+    The ranks are the repo's one rule (``_tolerance_pick.p90_rank_ci``: exact tails; ``u`` is None below 36 trials). Rank r
+    is read at cumulative fraction ``r / n`` (``y = 100 r / n``) with the same linear interpolation as ``x_at_yield``.
+    An end whose fraction lies off the curve is None with its reason, never a clamped number. ``{lo, hi, method, confidence,
+    hi_unbounded_below_n, ranks, n, basis[, lo_reason][, hi_reason]}``."""
+    from . import _tolerance_pick as _pick      # lazy: neither import order can cycle
+    lower, upper = _pick.p90_rank_ci(n)
+    out = {"lo": None, "hi": None, "method": "order_statistic", "confidence": 0.95,
+           "hi_unbounded_below_n": _pick.FINITE_P90_FROM_N, "ranks": {"lo": lower, "hi": upper}, "n": n,
+           "basis": INTERVAL_BASIS_P90}
+    for end, rank, below in (("lo", lower, f"no lower rank at {n} trial(s)"),
+                             ("hi", upper, f"fewer than {_pick.FINITE_P90_FROM_N} trials")):
+        if rank is None:
+            out[end + "_reason"] = below
+            continue
+        out[end] = x_at_yield(xs, ys, 100.0 * rank / n)
+        if out[end] is None:
+            out[end + "_reason"] = (f"the curve does not reach cumulative fraction {rank}/{n} = {rank / n:.4f} "
+                                    "(censored: the rank lies off the curve)")
+    return out
+
+
+def run_record(xs, ys, threshold, trials=None):
+    """The derived numbers of ONE analysis' curve; with ``trials`` (N) also its order-statistic P90 interval."""
     ya = yield_at(xs, ys, threshold)
-    return {"yield": ya["value"], "bound": ya["bound"], "p50": x_at_yield(xs, ys, 50.0),
-            "p90": x_at_yield(xs, ys, 90.0), "mean": _mean(xs)}
+    rec = {"yield": ya["value"], "bound": ya["bound"], "p50": x_at_yield(xs, ys, 50.0),
+           "p90": x_at_yield(xs, ys, 90.0), "mean": _mean(xs)}
+    if trials:
+        rec["p90_interval"] = p90_interval_from_curve(xs, ys, trials)
+    return rec
 
 
 def summarise(records, trials):
@@ -439,7 +471,8 @@ def summarise(records, trials):
     The yield SE is ``sqrt(p (1 - p) / (trials * n))`` for any repeat count (the repeats were measured to behave as a
     binomial: 1.14x the binomial variance over 148 reads); ``repeat_sd`` and ``yields`` stay published as diagnostics. The
     p50 / p90 / mean SEs stay ``repeat_sd / sqrt(repeats)`` (their spread over repeats, with 1-2 df at 2-3 repeats; a
-    single curve can also carry an order-statistic interval for a quantile and SD/sqrt(N) for the mean, not served here).
+    single curve also carries an order-statistic P90 interval, served as ``p90_interval`` (D13); SD/sqrt(N) for the
+    mean is not served).
     A pooled yield that averages censored bound values serves ``se`` None with ``se_reason`` (D14)."""
     n = len(records)
     yields = [r["yield"] for r in records]
@@ -468,6 +501,16 @@ def summarise(records, trials):
         out["se_kind"] = ("binomial (one repeat: a floor, not a repeat SD; assumes the N reconstructed draws are "
                           "independent)")
     stats = {}
+    ivs = [r["p90_interval"] for r in records if r.get("p90_interval")]
+    if len(ivs) == 1 and n == 1:
+        stats["p90_interval"] = ivs[0]
+    elif ivs:
+        # an order-statistic interval at N belongs to ONE curve; averaging ends over repeats is not a stated statistic
+        stats["p90_interval"] = dict(ivs[0], lo=None, hi=None, ranks=ivs[0]["ranks"], repeat_intervals=ivs,
+                                     lo_reason=f"{len(ivs)} repeats: one interval per repeat, none pooled; see repeat_intervals",
+                                     hi_reason=f"{len(ivs)} repeats: one interval per repeat, none pooled; see repeat_intervals")
+    else:
+        stats["p90_interval"] = None
     for name, vals in (("p50", p50s), ("p90", p90s), ("mean", means)):
         sd = _sd(vals)
         stats[name] = {"value": _mean(vals), "values": vals, "repeat_sd": sd,
@@ -813,7 +856,7 @@ def run(session, params):
 
 def _stat_blocks(yld, stats, thr):
     """The ``yield`` / ``p50`` / ``p90`` / ``mean`` blocks of one field's (or the composite's) pooled repeats."""
-    return {"yield": dict(yld, threshold=thr),
+    return {"yield": dict(yld, threshold=thr), "p90_interval": stats.get("p90_interval"),
             "p50": dict(stats["p50"], definition="mean over repeats of each repeat's own P50 read off its curve"),
             "p90": dict(stats["p90"], definition="mean over repeats of each repeat's own P90 read off its curve"),
             "mean": dict(stats["mean"], definition="mean of the curve's criterion over its 1-99 % points")}
@@ -929,6 +972,7 @@ def _run(session, params):
                 "native pick_push / monte_carlo call")
         wiz = _tc.apply_wizard_budget(system, budget)
         effective = _tc.check_wizard_rows(wiz["rows"], wiz["back_surface"], budget)
+        warnings.extend(_tc.element_axis_off_warnings(budget))
         rule_id = _tc.budget_rule_id(budget, None, False)   # keyed on the REQUESTED value (owner round 8), as in tolerance_run
         budget_digest = _tc.budget_digest(_tc.read_tde_rows(system.TDE))
         try:
@@ -946,7 +990,7 @@ def _run(session, params):
                     break
             for j in range(n_series):
                 one = qy_once(system, dict(cfg, field=(j + 1) if per_field else None))
-                records[j].append(run_record(one["xs"], one["ys"], thresholds[j]))
+                records[j].append(run_record(one["xs"], one["ys"], thresholds[j], cfg["trials"]))
                 curves[j].append((one["xs"], one["ys"]))
                 series_walls[j].append(one["wall_s"])
                 series_readback[j] = one["readback"]
@@ -1020,7 +1064,7 @@ def _run(session, params):
         label = _LOWER_OF_BOUND_LABEL if best["yield"]["bound"] in ("lower", "mixed") else _UPPER_BOUND_LABEL
         top = {"yield": dict(best["yield"], field=best["field"], censored=head_censored, selection_uncertain=uncertain,
                              competing_fields=competing, statistic=label + ("; the worst field is uncertain" if uncertain else "")),
-               "p50": best["p50"], "p90": best["p90"], "mean": best["mean"]}
+               "p50": best["p50"], "p90": best["p90"], "mean": best["mean"], "p90_interval": best["p90_interval"]}
         curve, threshold_out = best["curve"], thresholds
     else:
         top, curve, threshold_out, worst_field = blocks[0], cblocks[0], cfg["threshold"], None
@@ -1043,7 +1087,7 @@ def _run(session, params):
         "threshold": threshold_out, "trials": cfg["trials"], "pupil": cfg["pupil"], "repeats": cfg["repeats"],
         "repeats_done": len(records[0]), "budget_rule_id": rule_id,
         "yield": top["yield"], "p50": top["p50"], "p90": top["p90"], "mean": top["mean"],
-        "curve": curve,
+        "p90_interval": top["p90_interval"], "curve": curve,
         "analyses_run": len(walls), "wall_s_per_run": walls, "wall_s": round(_clock() - t_start, 3),
         "readback": readback, "poll_probe": probe,
         "deterministic": False, "seed_supported": bool(seed_found), "seed": seed_found or None,

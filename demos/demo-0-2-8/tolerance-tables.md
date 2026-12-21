@@ -11,9 +11,9 @@ vertex. A shared cemented radius is perturbed once, index offsets apply at all w
 stay fixed. Every value is a normal draw with sigma = bound / 3, truncated at 3 sigma. The axial adjustment is the
 compensator, and a build that needs it past its travel fails.
 
-## 16 mm camera lenses (1.1-inch and 2/3-inch sensors)
+## 16 mm camera lens (1.1-inch sensor)
 
-| tolerance | camera-grade (the page's headline) | higher-precision camera-grade (the challenge's table) |
+| tolerance | camera-grade (a table we set; the LWIR table builds on it) | higher-precision camera-grade (the challenge's table, named in the camera brief) |
 |---|---|---|
 | radius, per curved surface | ±0.20 % | ±0.10 % |
 | glass centre thickness | ±50 µm | ±30 µm |
@@ -23,12 +23,8 @@ compensator, and a build that needs it past its travel fails.
 | index, per element | ±0.0005 | ±0.0002 |
 | detector tilt, X and Y | ±3′ | ±3′ |
 | axial focus adjustment (compensator travel) | ±100 µm | ±100 µm |
-| judged yield, 1.1-inch lens, one asphere | 60.1 % (601 / 1000) | 97.2 % (972 / 1000) |
-| judged yield, 2/3-inch lens, spherical only | 83.9 % (839 / 1000) | 98.7 % (987 / 1000) |
 
-For the 1.1-inch lens the two grades also differ in judge rule (a travel row, and last-group thickness errors assigned to
-the detector position, in the camera-grade judge only). The 2/3-inch lens was graded on both tables with the same judge
-rule and seeds, so its pair isolates the table.
+The camera lens on these pages missed its nominal gate, so it was not judged on either table.
 
 The agent's in-loop gauge cannot take this table. It takes a vendor preset plus element decenter and tilt, and the
 closest match is:
