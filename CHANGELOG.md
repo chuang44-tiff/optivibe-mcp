@@ -2,12 +2,83 @@
 
 All notable changes to **optivibe-mcp**.
 
-Versions are tagged in this repository (`v0.1.0` … `v0.2.8`). Each tag points at the merge
+Versions are tagged in this repository (`v0.1.0` … `v0.2.9`). Each tag points at the merge
 commit that published that version, and every tag was verified against the version literals
 in the tree at that commit.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.9] — 2026-12-21
+
+The headline is **fewer subagents**. The main agent now runs the glass search, the glass trials and the colour read
+itself, as Anthropic's [Building agents: when to fold subagents into your main agent
+loop](https://claude.com/resources/articles/building-agents-when-to-fold-subagents-into-your-main-agent-loop)
+suggests where a separate agent does not pay for itself. Three subagents remain: the layout reviewer, the aberration
+reviewer and the tolerance analyst. The tolerance tool gains a **contrast criterion** for camera lenses, the glass
+tools read dispersion over **a band outside the visible**, and a new skill helps **pick a starting form**. No tool is
+added or removed: 96 OpticStudio tools and the five reference tools.
+
+### Added
+
+- **`tolerance(criterion="contrast")`** in sensitivity and Monte Carlo mode. Give a frequency and an MTF floor for each
+  field, and optionally a distortion limit and a focus-travel limit. The tool builds the contrast merit itself,
+  mirrors the fields, and reports yield with an interval. It counts contrast failures and focus-travel failures
+  separately, and it restores your merit function and fields afterwards. Its default Monte Carlo time cap is 30 s a
+  trial plus 300 s. `design-tolerance-desensitize` reads a contrast as-built spec this way.
+- **Glass dispersion over a band you give.** `find_glasses`, `find_glass_pair` and `lookup_glass` take `band_short`,
+  `band_center` and `band_long` (µm) and serve `v_band` and `p_band`, an Abbe number and a partial dispersion over
+  that band, with windows, sorts and pair limits on them. A glass whose dispersion formula does not cover the band
+  gets no value; it is never extrapolated. `design-glass-matching` uses them when the brief's band is not the visible
+  (SWIR, for example).
+- **A `design-starting-form` skill**: for a brief with no starting lens, it places the brief by aperture and half
+  field on a map of classic lens and mirror forms, shortlists two or three, weighs what the map leaves out (back
+  focus, track, telecentricity, band, distortion), and says which form it picked and why. `optimize-loop` points a
+  diverged run to it.
+- **Quick Yield serves a P90 order-statistic interval** (`p90_interval`) read off its cumulative curve.
+- **The Monte Carlo warns** when `strehl_nominal` (the wave-1 Strehl) is not at the primary wavelength.
+- **Three demo lenses** in `demos/demo-0-2-9/`, each with its brief, lens file and as-built yield: a SWIR lens, a
+  25 mm f/2.8 machine-vision lens held to one optics shop's preferred glass, and the same machine-vision task on a
+  smaller local model, whose brief ends with a short working-style section.
+- **Run viewer:** a camera run leads the strip with MTF per field against the brief's floors; the status line shows
+  the engine's EFL and F/#, and stays on the live run when a save is pinned; the field rows stack on a narrow strip;
+  a design-agent figure says what the run is doing. The layout sketch draws rays for a finite object and through even
+  aspheres.
+
+### Changed
+
+- **`design-glass-matching` runs the glass search and the glass trials itself**, with the ranking and safety rules
+  the two subagents carried, and **`optimize-loop` reads colour itself** when the edge field stalls: axial and lateral
+  colour, then the worst field's error split into colour and monochromatic parts.
+- **The tolerance analyst is optional.** `design-tolerance-desensitize` still dispatches the `tolerance-analyst` by
+  default. Without the agent installed, the skill makes the same reads itself (the brief check, the sensitivity read,
+  the paired gauge read); the rules and the keep decision do not change.
+- **The glass clock hook** has no subagent exception any more: trial calls made inside a subagent are never logged.
+- **The layout reviewer writes no reply file.** Its reply is the message it returns, and `record_findings` is the
+  record: `promote_best` refuses a finding that was not recorded. Its working files go in its own review folder.
+- **Tolerance budget: an `element_decenter` or `element_tilt` of 0 turns that axis off** (each axis on its own), with
+  one `element_axis_off` warning per axis off. All four keys are still required.
+- **The gauge measures a single-surface tilt** (an element tilt whose two endpoints are the same surface) as a
+  surface move, where it used to refuse it; the reply carries one `surface_tilt` line per such row.
+- **`run_summary.change_method`** can be `"rss"` when the lens's Change setting is RSS.
+
+### Fixed
+
+- **A tool call with a parameter the tool does not take is refused** (`tool_param`), and the reply names the unknown
+  key, the accepted ones and a close match when there is one. Such a call used to run as if the parameter were absent:
+  `find_glasses(catalogs=["SCHOTT"])` searched every catalog where `catalog="SCHOTT"` was meant.
+- **A Monte-Carlo trial the engine could not evaluate counts as a failed trial** instead of refusing the whole
+  tolerance report. OpticStudio prints such a trial's criterion as INFINITY (and then a Worst of INFINITY); that trial
+  now counts against the yield, a `mc_trials_nonfinite` warning names how many there were, and `monte_carlo.worst`
+  is null when it is the non-finite one.
+
+### Removed
+
+- **The `glass-search`, `glass-trial-runner` and `colour-reader` subagents**, from `.claude/agents/` and from the
+  plugin; their work is in the skills above.
+- **Two 16 mm camera lenses from the 0.2.8 demo page** (the 1.1-inch lens with one asphere and the 2/3-inch spherical
+  lens). The 25 mm machine-vision lens takes their place in the README ad.
+- **The gauge's `no_field_loss` alias.** Read `no_resolved_field_loss` (the same value, served since 0.2.8).
 
 ## [0.2.8] — 2026-12-13
 
@@ -993,6 +1064,7 @@ A housekeeping release: no new tools.
 
 - Initial public release of optivibe-mcp.
 
+[0.2.9]: ../../compare/v0.2.8...v0.2.9
 [0.2.8]: ../../compare/v0.2.7...v0.2.8
 [0.2.7]: ../../compare/v0.2.6...v0.2.7
 [0.2.6]: ../../compare/v0.2.5...v0.2.6

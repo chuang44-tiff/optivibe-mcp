@@ -77,7 +77,7 @@ def validate(params, system):
                       "absent; nothing was opened", "compensator_not_dls_cb_group")
     raw_budget = dict.get(params, "budget")
     if not isinstance(raw_budget, dict):                                                        # row 4
-        raise _refuse("mode='pick_push' needs budget={vendor, grade, element_decenter, element_tilt}; "
+        raise _refuse("mode='pick_push' needs budget={vendor, grade, element_decenter, element_tilt} (0 turns that axis off); "
                       "nothing was opened", "budget_required")
     budget = tr._resolve_budget(params)
     cb = dict.get(params, "cb_group")                                                           # row 5

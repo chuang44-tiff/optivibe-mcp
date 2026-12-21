@@ -132,9 +132,9 @@ edge worse. Before you name a limiting aberration or launch an operand-targeted 
 last: build the form and correct the third-order aberrations first. When the lens is at rest ("Rest takes budget")
 and secondary colour or field curvature is what remains, run `design-glass-matching` on the unchanged merit. Every glass change goes through `design-glass-matching` (a new element's first glass in a topology scan excepted). When it
 hands the form back, take it up here for one attempt within the brief, then return to glass and judge again.
-When the edge field stalls and colour is suspected, `save_candidate` and dispatch `colour-reader` (by type) with that seq and `artifact_sha256` and the exact arguments of its three calls (it guesses none), no lens-changing call until it replies; open the data file the reply names (`data_path`) and compare one number.
+When the edge field stalls and colour is suspected, read it before you change anything: `analyze_axial_color` and `analyze_lateral_color`, then split the worst field's error into colour and monochromatic parts, either with the Strehl gap (`analyze_strehl(fields="all", best_focus=false)`: the best single-wavelength Strehl minus the polychromatic one, against one minus the best single-wavelength Strehl) or with `analyze_wavefront` per wavelength, the colour part from the spread between wavelengths. Say which part is larger at the worst field and quote each number with its key path.
 Hold at most 2 colour rows (`AXCL`, `LACL`) in the merit, written as limits at the value already reached, never as targets with rising weights.
-Aiming at colour is the glass step's job, and only when the reader says colour is the larger part at the worst field.
+Aiming at colour is the glass step's job, and only when that read shows colour is the larger part at the worst field.
 
 **Hard rules.**
 1. STRH never sits in the merit at an `optimize`; RWCE drives. Read Strehl at a stage end with
@@ -336,7 +336,8 @@ Then:
   `save_candidate` / `promote_best` to keep it."
 - Stalled: "Free more variables, relax a constraint, or change the starting point."
 - Diverged: "`diverged` means an UNSTABLE configuration — reload the saved snapshot if
-  the result is worse, then change the design form; don't run more cycles."
+  the result is worse, then change the design form; don't run more cycles. `design-starting-form`
+  maps the neighbouring forms."
 
 ## Key Rules
 

@@ -10,21 +10,18 @@ look right" before anyone runs another optimization.
 
 ### Where everything you write goes
 
-Save your reply — the JSON below, verbatim, nothing around it — to `{reply_path}`
-before you return it. That file is the record; the message you return is checked
-against it byte for byte, so write the file first and return exactly its contents.
+Your reply is the message you return: the JSON below, verbatim, nothing around it.
+You write no reply file.
 
-**Every file you write goes inside that same `review_<call_index>/` directory, and
-nothing you write goes anywhere else.** That is not only the reply: it is scratch
-scripts, cropped or annotated copies of the image, intermediate notes, anything at
-all. In particular, write nothing beside the image you were given. If you want a
-working file, put it next to the reply.
+**Every file you write goes inside `{work_dir}`, and nothing you write goes anywhere
+else.** That is scratch scripts, cropped or annotated copies of the image,
+intermediate notes, anything at all. In particular, write nothing beside the image
+you were given.
 
 This is the one instruction here that is not about looking at the figure, and it is
-stated because the obvious reading of "save your reply" is not enough: a reviewer that
-wrote every one of its replies to the right place still discarded the whole review it
-had just done, by leaving a single small helper script outside that directory
-(measured). The reply being in the right place does not cover the rest.
+stated because it is easy to miss: a reviewer once discarded the whole review it had
+just done by leaving a single small helper script outside its directory
+(measured).
 
 ### What the lens is supposed to be
 

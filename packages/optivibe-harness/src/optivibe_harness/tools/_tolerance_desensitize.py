@@ -147,7 +147,7 @@ def validate(params, system):
     """Validate the call. Returns an error envelope, or ``None`` when the call may proceed."""
     if not isinstance(dict.get(params, "budget"), dict):
         return _refusal("tolerancing_param", "budget_required",
-                        "mode='desensitize' needs budget={vendor, grade, element_decenter, element_tilt}: the "
+                        "mode='desensitize' needs budget={vendor, grade, element_decenter, element_tilt} (0 turns that axis off): the "
                         "judge is the production S-PF run on the wizard budget. Nothing was opened.")
     comp = dict.get(params, "compensator")
     if comp not in (None, "paraxial"):

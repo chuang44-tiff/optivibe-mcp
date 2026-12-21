@@ -5777,9 +5777,12 @@ def promote_best(session, params):
             }
 
         # --- Round 4/5: ownership binding (the dogfood CRIT) -------------------
-        # Designs share one candidates/zmx folder, and a legacy name carries a
-        # workspace-wide number, so the resolver above can hand back ANOTHER design's
-        # candidate. Bind it to design_name BEFORE
+        # Designs share one candidates/zmx folder, and the resolver above is
+        # MANIFEST-FIRST: when no row at this seq is the caller's own, a row naming
+        # ANOTHER owner (legacy or per-design name) is handed back and reaches this
+        # guard. Everything else arrives with owner None and promotes with a disclosed
+        # null; only a rowless per-design file is matched by the caller's design name.
+        # Bind it to design_name BEFORE
         # anything is audited or copied.
         #
         # ONE resolution decides BOTH which file is copied and whose it is (round 5).
@@ -5806,9 +5809,11 @@ def promote_best(session, params):
                 "error_family": "promote_candidate_owner_mismatch",
                 "error": (
                     f"REFUSED: candidate seq {seq} ({cand_file}) was saved under "
-                    f"design_name {cand_owner!r}, not {design_name!r}. In this workspace "
-                    f"layout ALL designs share one candidates/ tree and one seq counter, "
-                    f"so a seq does NOT identify your design's candidate — promoting it "
+                    f"design_name {cand_owner!r}, not {design_name!r}. Designs share one "
+                    f"candidates/ folder and this seq's manifest row records another "
+                    f"design as its owner (a legacy file carries a workspace-wide "
+                    f"number; a per-design number can still collide), so it is not "
+                    f"your design's candidate — promoting it "
                     f"would publish another design's file under your BEST_ name. Re-save "
                     f"the design you want as a candidate under {design_name!r} "
                     f"(load_design then save_candidate) and promote THAT seq, so the "
@@ -6742,8 +6747,8 @@ PROMOTE_BEST_SPEC = ToolSpec(
         "clearance_summary.coverage_reason names WHICH. "
         "LIMITATION: all designs in a workspace share one candidates/zmx folder, and a "
         "historical ('legacy') file name carries a workspace-wide number rather than a "
-        "per-design one. A candidate provably saved "
-        "under a different design_name is REFUSED (promote_candidate_owner_mismatch); "
+        "per-design one. A candidate whose manifest row records a different design_name "
+        "(legacy or per-design number) is REFUSED (promote_candidate_owner_mismatch); "
         "candidate_owner discloses whose it is, or null when unrecorded. "
         "clearance_source says WHICH geometry the verdict describes: 'candidate_record' "
         "= the audit save_candidate recorded for these exact bytes (identity_proven:true, "

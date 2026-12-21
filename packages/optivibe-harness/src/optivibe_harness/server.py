@@ -20,6 +20,7 @@ in ``server_mcp.py`` and imports ``mcp`` lazily.
 Live ZOS-API integration: the dispatch path is exercised by the live test
 (real ``get_system_info``); unit-tested here against a fake session/handler.
 """
+import difflib
 import importlib
 import math
 import sys
@@ -647,6 +648,11 @@ _MULTI_SPEC_MODULES = (
 )
 
 
+# Tools that validate their own keys (get_operand folds key case): the generic
+# unknown-key check in Dispatcher.dispatch skips them.
+_OWN_KEY_CHECK_TOOLS = frozenset({"get_operand"})
+
+
 def load_manifest():
     """Build the default tool manifest via importlib (avoids an import cycle).
 
@@ -819,7 +825,8 @@ class Dispatcher:
         ``{ok, tool, result|None, error|None, error_family|None}``.
 
         Serializes on the session lock. Validates the tool exists and that every
-        required param is PRESENT (presence-only, no type validation). Wraps the
+        required param is PRESENT (presence-only, no type validation) and that no key
+        falls outside a non-empty ``param_types``. Wraps the
         handler in ``logger.record_call`` when a logger is present. Maps any raised
         exception to a typed family. NEVER raises.
         """
@@ -844,6 +851,20 @@ class Dispatcher:
                     raise ToolParamError(
                         f"missing required param(s) for {tool_name!r}: {missing}"
                     )
+
+                # Refuse a key outside a NON-EMPTY param_types (no type check).
+                if spec.param_types and tool_name not in _OWN_KEY_CHECK_TOOLS:
+                    unknown = sorted((k for k in params if k not in spec.param_types), key=str)
+                    if unknown:
+                        accepted = sorted(spec.param_types)
+                        named = []
+                        for k in unknown:
+                            near = difflib.get_close_matches(str(k), accepted, n=1)
+                            named.append(repr(k) + (f" (did you mean {near[0]!r}?)" if near else ""))
+                        raise ToolParamError(
+                            f"unknown param(s) for {tool_name!r}: [{', '.join(named)}]; "
+                            f"accepted: {accepted}"
+                        )
 
                 # GATE A: refuse an OBSERVED-dead channel BEFORE any
                 # handler runs. Placed AFTER the unknown-tool / missing-param

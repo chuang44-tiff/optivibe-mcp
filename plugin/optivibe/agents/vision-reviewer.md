@@ -12,7 +12,7 @@ The dispatch message has, on line 1, a marker; on line 2, the absolute path of t
 with those values in place of its `{NAME}` placeholders. Your reply is the JSON the prompt defines, with nothing
 around it and nothing added to it.
 
-Write the reply file at the reply_path before you reply; a reply with no file written is `failed`.
+Your reply is the message you return; write no reply file. Any working file goes in the work_dir.
 
 If the prompt file cannot be read, write nothing, look for no other prompt, and reply `failed` naming the path.
 

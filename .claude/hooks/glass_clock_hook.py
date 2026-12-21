@@ -34,10 +34,6 @@ INSIDE a subagent carries the common input fields `agent_id` and `agent_type`, a
 neither. `post` therefore records nothing for a payload with a non-empty `agent_id`. `Stop` fires only for the main
 agent (a subagent's own end is SubagentStop, not registered here), so `prompt` and `stop` are unchanged.
 
-The glass-trial runner is the one exception. A payload whose `agent_type` is RUNNER_AGENT, the shipped
-`.claude/agents/glass-trial-runner.md`, is the parent's own delegated sweep and is logged like a main-agent call. No
-payload field tells a runner dispatched by the main agent from one dispatched by another subagent, so both are logged.
-
 Rows of a failed but restored call: a trial call that is not `ok` but reports
 `restored: true` keeps its candidate and control paths, so a keep loaded from those rows owes its partner re-try.
 
@@ -60,7 +56,6 @@ DEFAULT_BUDGET_MIN = 60.0
 DEFAULT_BUDGET_S = DEFAULT_BUDGET_MIN * 60.0
 MAX_BLOCKS = 2
 TRIAL_TOOL = "mcp__optivibe__trial_glass_swaps"
-RUNNER_AGENT = "glass-trial-runner"  # equals the shipped agent file's `name` (pinned by a test)
 LOAD_TOOL = "mcp__optivibe__load_design"
 LOG_NAME = "glass_clock_log.jsonl"
 LOCK_NAME = "glass_clock_log.lock"
@@ -445,9 +440,8 @@ def main(argv):
         # A subagent shares its parent's session_id, so its trial/load calls would land in the
         # parent's log. The hooks docs (https://code.claude.com/docs/en/hooks.md) put `agent_id` and `agent_type` in
         # the common input of a hook fired for a call made INSIDE a subagent, and neither in a main-conversation call.
-        # Return before the state dir, the lock or the log is touched: nothing is recorded for a subagent, except the
-        # named glass-trial runner, whose trials are the parent's own delegated sweep.
-        if which == "post" and data.get("agent_id") and data.get("agent_type") != RUNNER_AGENT:
+        # Return before the state dir, the lock or the log is touched: nothing is recorded for a subagent.
+        if which == "post" and data.get("agent_id"):
             return 0
         sdir = state_dir(data.get("session_id"))
         fn = HANDLERS[which]

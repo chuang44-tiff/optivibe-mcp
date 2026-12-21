@@ -31,10 +31,24 @@ cemented group) where the lens is centred at assembly, as a microscope objective
 wavefront: 0.0714 waves for a diffraction-limited lens, otherwise the brief's, or one you state. A trial whose push
 sits at its travel limit counts as a failure.
 
+**The tolerance analyst is optional.** Steps 1, 3, 5 and 7 dispatch the `tolerance-analyst` agent. If it is not
+installed, make those reads yourself as each step's *No analyst* line says; the rules and the keep decision do not
+change.
+
 1. **Fix the judge before you move anything.**
    - First, dispatch `tolerance-analyst` with `brief-fit only` and the brief text (the start lens is loaded). Answer
      each warning it returns before the first lever round: fix the plan, or say why the warning does not apply. The
      analyst is advice only and is not exempt from the park: dispatch it only when the session is not parked.
+     *No analyst:* check the brief against the start lens yourself. Read its nominal the way the brief's cap is
+     defined, usually `get_operand` RWCE, wave 0, ring 6, at each stated field, and name the read. Then warn on each
+     of these, quoting the brief line and the measured number (the thresholds are proposed, not measured):
+     - R1: a nominal or headroom cap is at or below the worst-field nominal, or room (cap minus worst-field nominal)
+       is under 15 % of the cap;
+     - R2: the brief claims a margin ("far inside", "well inside", "plenty of margin") and R1 fires, or room is
+       under 30 % of the cap;
+     - R3: the brief bans or limits something because of a margin, and R1 or R2 fires;
+     - R4: the lens is within about 5 % of a brief limit (track, thickness, working distance, edge).
+     Answer each warning the same way.
    - Budget: the brief's, else the wizard preset for the lens type (microscope `{"vendor": "Generic", "grade":
      "HighPrecision", "element_decenter": 0.010, "element_tilt": 0.0167}`; camera `{"vendor": "Generic", "grade":
      "Precision", "element_decenter": 0.02, "element_tilt": 0.017}`). One push travel for the whole session, from the brief.
@@ -45,6 +59,11 @@ sits at its travel limit counts as a failure.
      brief's judge, else build and save it. `pick_push` and `criterion="merit"` read the LOADED
      merit, so load the judge merit to measure and your working merit to optimize. The picker refuses the wizard's own
      merit (`merit_layout_mismatch`); that is expected.
+   - When the as-built spec is contrast (MTF floors per field at one frequency, as for a camera), the closing and
+     delivery Monte Carlo use `criterion="contrast", contrast={"frequency": ..., "floors": [one per field],
+     "distortion_max_pct": ..., "focus_travel_mm": ...}` and no threshold. The tool builds that judge merit itself,
+     and you build no RWCE merit for those reads. It takes `compensator="dls"` or the default paraxial focus only, so
+     a push group is not measured on that route. Pick and screen on the RWCE judge as above.
    - Save the start lens as a candidate. It is the first parent: every keep in step 5 is judged against its parent,
      the last kept lens. Its as-built BEFORE is the brief's figure, else a Monte Carlo on the start lens with the
      same trials and criterion as the closing one (step 6), not the picker's reading, which is the best of three
@@ -62,6 +81,9 @@ sits at its travel limit counts as a failure.
    which resets the lens's review facts just as an inline one does. It reads `hotspots[]` only when `hotspots_withheld`
    is null, and gives you `rss_estimated_change` for the screen below. The ranking is refocus-only; how much of each row a push
    absorbs is unmeasured, so treat the ranking as the list to try and let the confirm decide.
+   *No analyst:* call `tolerance(mode="sensitivity", criterion="wavefront", budget=...)` on the saved candidate, after
+   any gauge read on that lens. Read `hotspots[]` only when `hotspots_withheld` is null: the top 3 to 5, each with its
+   key, absolute `contribution` and variance `share`, and `rss_estimated_change`.
 4. **One lever per round, chosen by cause.** Say the cause and the lever in one line.
    - **Steep surface, high angle of incidence** (the top row is a tilt or decenter of an element with a strong
      curve): an angle-of-incidence ceiling (`RAID`, first at about 0.8x the current value) on the surface the top row
@@ -76,7 +98,8 @@ sits at its travel limit counts as a failure.
    by spending the edge field's nominal can cost yield, however good the average looks; the paired worst-field gauge read decides, not the nominal alone.
    - **Screen cheaply.** After each lever, optimize to rest on the working merit, then read the nominal RMS wavefront
      at every field, `check_clearance` with your ceilings (`max_glass`, `max_air`), the track, and step 3 again (dispatch
-     `tolerance-analyst` with `hotspots only` for the RSS: one sensitivity read, no gauge). The
+     `tolerance-analyst` with `hotspots only` for the RSS: one sensitivity read, no gauge; *no analyst:* step 3's
+     sensitivity call yourself). The
      candidate is out before any yield read if a field's nominal is above the headroom cap (the brief's; else set and
      state your own before the first lever, well short of the nominal spec: the worst field's nominal is the margin
      the tolerances need) or a thickness, a gap or the track is over its ceiling: win it back inside the bounds or revert.
@@ -95,7 +118,9 @@ sits at its travel limit counts as a failure.
      returns the Monte Carlo key set plus `per_field` (each field's `yield`, `p90` and `n_trials`, and the
      `worst_field`; then `images`, the same for each field's -y and ±x mirror points, and `worst_image`); `yield` is
      the per-trial worst over every field and image, the judge's statistic. The analyst's reply gives
-     `run_summary.gauge.id`. Then reload the candidate and dispatch `after <lever>` with that id. The `paired` block gives candidate minus
+     `run_summary.gauge.id`. Then reload the candidate and dispatch `after <lever>` with that id. *No analyst:* make
+     the parent call yourself, with `detail="summary"`, and note its `run_summary.gauge.id`; then reload the candidate
+     and repeat the call, adding `baseline=` that id. The `paired` block gives candidate minus
      parent: `verdict` (`gain`, `loss` or `tie`, on the worst-field yield, else P90, else the mean), `d_yield`,
      `d_p90`, and per field `fields[].d_yield` and per mirror point `images[].d_yield`, each with an SE and `resolved`.
      A `pairing` of `independent` names its `reason` (for example `"fields"`, a different field table, or
@@ -129,10 +154,11 @@ sits at its travel limit counts as a failure.
    and check it by counting the trials at or under the threshold and not at the push limit. It is AFTER. Use a different `seed` from the delivery re-read, so AFTER carries no selection bias. At 1000
    trials the yield SE is about 1 to 1.6 points. An AFTER within 2 SE of the target, or a gain over BEFORE within 2 SE of AFTER minus BEFORE (SE = sqrt(SE_a^2 + SE_b^2),
    independent runs), is unresolved: report the interval or rerun at `trials=2000`.
-   - A Monte Carlo call stops at its time cap (10 s per trial plus 60 s, or `cap_s`) and is then refused as capped,
+   - A Monte Carlo call stops at its time cap (10 s per trial plus 60 s; 30 s plus 300 s with `criterion="contrast"`; or `cap_s`) and is then refused as capped,
      with no statistics, so keep that much time for it. If a call fails or returns fewer trials than asked, rerun
      it; do not count a partial run.
-7. **Find the hotspots again after every keep** (the analyst's `after <lever>` reply carries them). Desensitizing one element often moves the sensitivity to its
+7. **Find the hotspots again after every keep** (the analyst's `after <lever>` reply carries them; *no analyst:* step
+   3's sensitivity call on the kept lens, after its gauge read). Desensitizing one element often moves the sensitivity to its
    neighbour. Join the new list to the old by `key` only when `run_summary.topology_digest` is unchanged.
 8. **Measure time; do not estimate it.** Note the wall time of every tolerancing call and plan the next round from
    those times and the clock time used, not from a count of calls. Stop when the as-built target is met (AFTER above it by

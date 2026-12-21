@@ -54,11 +54,24 @@ GROUP_CODES = ("TEDX", "TEDY", "TETX", "TETY")
 SURFACE_CODES = ("TSTX", "TSTY")
 EDIT_CODES = GROUP_CODES + SURFACE_CODES + ("TTHI", "TIND", "TABB", "TRAD", "TFRN")
 FOLD_CODES = ("TIRR",)
+SURFACE_TILT_CODES = ("TETX", "TETY")   # with equal endpoints (surface2 == surface) the wizard's tilt of that one surface
 PARTNERS = {"TSTX": "TSTY", "TEDX": "TEDY", "TETX": "TETY"}
 _PAR_OF = {"TEDX": "decenter_x", "TEDY": "decenter_y", "TETX": "tilt_x", "TETY": "tilt_y",
            "TSTX": "tilt_x", "TSTY": "tilt_y"}
 # the pack's mirror rule (locked 3.4): M flips the sign of the y-asymmetric rows, identity on the rest
 MIRROR_FLIP = ("TSTX", "TEDY", "TETX")
+
+
+def is_surface_move(row):
+    """True when the row moves ONE surface about its own vertex: TSTX / TSTY, or an equal-endpoint TETX / TETY (the wizard's
+    single-surface tilt, e.g. ``TETX|11|11|-``). Every other group code is a pair move of an element range. The one routing
+    predicate: classification, layout, marker and pickup canaries all read it (the image maps stay code-based)."""
+    code = row.get("code", row.get("type"))
+    if code in SURFACE_CODES:
+        return True
+    s, s2 = row.get("surface"), row.get("surface2")
+    return code in SURFACE_TILT_CODES and s is not None and s2 is not None and s2 == s
+
 
 RELOAD_REMEDY = "reload the design with load_design: the prepared copy could not be proven restored"
 
@@ -267,7 +280,7 @@ def classify_rows(rows, nominal, trad_units=None):
                           "bracket 0" % (ident, lo, hi))
         if code in EDIT_CODES:
             mode = "edit"
-            if code in GROUP_CODES and (r.get("surface2") is None or r["surface2"] <= r["surface"]):
+            if code in GROUP_CODES and not is_surface_move(r) and (r.get("surface2") is None or r["surface2"] <= r["surface"]):
                 raise _Refuse("gauge_row_unmapped", "%s on surface %s has no element range (surface2 %r): only an "
                               "element or group range can be moved as a pair" % (code, r["surface"], r.get("surface2")))
         elif code in FOLD_CODES:
@@ -321,10 +334,10 @@ def derive_layout(rows, push=None):
     """``{groups, surfaces}``: the group spans (rows plus the push group) and the TSTX/TSTY surfaces; refuses an overlap
     (``gauge_scope``), a row whose partner is missing or a pair with one zero-width row (``gauge_not_symmetric``), or a fixed-width
     tilt/decenter row (``gauge_scope``, ``fixed_asymmetric_row``): the image model (``_wfd_gauge.image_scope_rows``) cannot score them."""
-    groups = {(r["surface"], r["surface2"]) for r in rows if r["code"] in GROUP_CODES}
+    groups = {(r["surface"], r["surface2"]) for r in rows if r["code"] in GROUP_CODES and not is_surface_move(r)}
     if push is not None:
         groups.add((int(push["a"]), int(push["b"])))
-    surfaces = {r["surface"] for r in rows if r["code"] in SURFACE_CODES}
+    surfaces = {r["surface"] for r in rows if is_surface_move(r)}
     ordered = sorted(groups)
     for g1, g2 in zip(ordered, ordered[1:]):
         if g2[0] <= g1[1]:
@@ -540,7 +553,7 @@ class Rig:
         return {"n_before": n0, "n_after": n1, "n_groups": len(self.groups), "n_surfaces": len(self.surfaces)}
 
     def marker(self, row):
-        if row["code"] in GROUP_CODES:
+        if row["code"] in GROUP_CODES and not is_surface_move(row):
             return "g%d_%d_cb" % (row["surface"], row["surface2"])
         return "s%d_cb" % row["surface"]
 
@@ -1133,8 +1146,8 @@ def _walk(rig, rows, layout, push, reads, comp, fields, waves, sens_env, nominal
     t_prep = time.monotonic()
     info = rig.build_layout(layout["groups"], layout["surfaces"])
     rig.prepare_back_gap()
-    first_group = next((r for r in rows if r["code"] in GROUP_CODES), None)
-    first_surf = next((r for r in rows if r["code"] in SURFACE_CODES), None)
+    first_group = next((r for r in rows if r["code"] in GROUP_CODES and not is_surface_move(r)), None)
+    first_surf = next((r for r in rows if is_surface_move(r)), None)
     pick = rig.pickup_canaries(rig.marker(first_group) if first_group else None, rig.marker(first_surf) if first_surf else None)
     if any(abs(c["return_reads"] + c["written"]) > 1e-12 for c in pick):
         raise _Refuse("tolerancing_run", "a coordinate-break return surface did not pick up the negated entry value: %s" % pick)
@@ -1239,9 +1252,38 @@ def _walk(rig, rows, layout, push, reads, comp, fields, waves, sens_env, nominal
                           "nominal_lde": float(airgap["nominal_lde"]), "carrier": carrier}
     gate = row_gate(pack, nominal, sens_env.get("rss_estimated_change"))
     pack["canaries"]["row_gate"] = gate["canary"]
-    return pack, {"warnings": gate["warnings"] + push_check_warnings(check), "delta0": gate["delta0"],
+    tilts = surface_tilt_dispositions(rows, gate["canary"])
+    extra_warn = ["surface_tilt: %s %s" % (t["key"], t["disposition"]) + (" (%s)" % t["reason"] if t["reason"] else "")
+                  for t in tilts]
+    return pack, {"warnings": gate["warnings"] + push_check_warnings(check) + extra_warn, "delta0": gate["delta0"],
                   "folded_share": gate["folded_share"], "demoted": gate["demoted"], "twav_um": reads["twav_um"],
                   "push_column_check": check}
+
+
+def surface_tilt_dispositions(rows, canary):
+    """One entry per equal-endpoint TETX / TETY row (the single-surface tilt): ``{key, disposition, reason}``, disposition
+    ``measured`` (its own coordinate-break pair, the gauge's Zernike columns), ``measured_no_states`` (a zero-width row has
+    nothing to measure) or ``demoted`` (the row gate folded it into the scalar channel, with the gate's error). The rows are
+    named by the gate's own ``demoted`` list (the gate folds the PACK's rows, not these), so a demotion shows. Empty for a
+    lens with no such row (the pack and the reply are then unchanged)."""
+    errs = (canary or {}).get("errors") or {}
+    demoted = set((canary or {}).get("demoted") or [])
+    out = []
+    for r in rows:
+        if r["code"] not in SURFACE_TILT_CODES or not is_surface_move(r):
+            continue
+        if r["key"] in demoted or r["mode"] == "fold":
+            e = errs.get(r["key"]) or {}
+            why = "the row gate folded it: " + (", ".join("%s side %.1f %% off the native change" % (k, 100 * v) for k, v in sorted(e.items())
+                                                           if _finite(v)) or "its native change had the opposite sign")
+            out.append({"key": r["key"], "disposition": "demoted", "reason": why})
+        elif r["width"] == "zero":
+            out.append({"key": r["key"], "disposition": "measured_no_states", "reason": "zero-width row"})
+        else:
+            gated = r["share"] > GATE_SHARE
+            out.append({"key": r["key"], "disposition": "measured",
+                        "reason": "" if gated else "below the %.0f %% row-gate share, not gated" % (100 * GATE_SHARE)})
+    return out
 
 
 def _limits(comp, pars):

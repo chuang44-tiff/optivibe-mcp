@@ -76,7 +76,7 @@ high-order oblique aberration at the rim of the pupil at the edge field as the l
 
 The agent's own Monte Carlo read 69.5 to 71 % early in the run and 86.0 to 86.5 % late, on the same seed; the agent
 reported that it could not explain the difference. Its estimates used a vendor preset and an uncapped refocus, so
-the later values do not confirm the judge's 88.9 % (see [Limits](limits.md), item 6).
+the later values do not confirm the judge's 88.9 % (see [Limits](limits.md), item 5).
 
 **Against lenses on sale.** Wavelength Optical Electronics lists a 25 mm f/1.0 athermalized family for 17 µm detectors
 rated −45 to +80 °C; SAM's catalog has a focusable 25 mm f/1.0 athermalized lens (OP6413) rated −40 to +80 °C, detector

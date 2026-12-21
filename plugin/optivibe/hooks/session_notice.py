@@ -10,7 +10,7 @@ import sys
 
 CATALOG_NAME = "operand_catalog.json"
 # The build runs in the same uv environment the server reads (a bare `optivibe-build-data` is not on PATH).
-BUILD_CMD = "uvx --python 3.11 --from optivibe-mcp==0.2.8 python -m optivibe_reference.build_data --probe"
+BUILD_CMD = "uvx --python 3.11 --from optivibe-mcp==0.2.9 python -m optivibe_reference.build_data --probe"
 MARKERS = ("optivibe-mcp", "optivibe_harness")
 
 

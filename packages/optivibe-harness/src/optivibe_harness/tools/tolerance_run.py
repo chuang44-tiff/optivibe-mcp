@@ -60,6 +60,7 @@ from . import _layout_geometry as _geom
 from . import _lens_state
 from . import _run_budget as _rb
 from . import _solve_cells as _sc
+from . import _solve_trace as _st
 from . import _tolerance_catalog as _cat
 from . import _tol_cells as _cells
 from . import _tolerance_common as _tc
@@ -440,7 +441,8 @@ def _resolve_budget(params):
 
     All four keys REQUIRED (``vendor``, ``grade``, ``element_decenter``, ``element_tilt``),
     no others; vendor / grade from the wizard's own universe; the two values finite floats
-    > 0 (lens units / degrees, X = Y); ``CellPhoneLens`` is a real preset for ``Generic``
+    >= 0 (lens units / degrees, X = Y; 0 turns that element axis off,, so the
+    vendor preset alone can be asked for); ``CellPhoneLens`` is a real preset for ``Generic``
     only (probe r4). Absent -> ``None`` (today's budget paths). Pure: nothing is opened.
     """
     if not (isinstance(params, dict) and dict.__contains__(params, "budget")):
@@ -467,12 +469,12 @@ def _resolve_budget(params):
         value = dict.__getitem__(raw, key)
         try:
             ok = (not isinstance(value, bool) and isinstance(value, (int, float))
-                  and math.isfinite(value) and value > 0)
-            number = float(value) if ok else None
+                  and math.isfinite(value) and value >= 0)
+            number = float(value) + 0.0 if ok else None   # + 0.0: -0.0 -> 0.0 (one rule id for 'off')
         except OverflowError:       # a JSON-legal integer too large for a float (10**400)
             ok, number = False, None
         if not ok:
-            problems.append(f"budget.{key} must be a finite number > 0, got {repr(value)[:60]}")
+            problems.append(f"budget.{key} must be a finite number >= 0 (0 turns that axis off), got {repr(value)[:60]}")
         else:
             out[key] = number
     if not problems and out["grade"] == "CellPhoneLens" and out["vendor"] != "Generic":
@@ -522,7 +524,7 @@ def _dls_preflight(system):
 _CB_TILT_KEYS = ("group", "range_deg")
 _CB_GROUP_RE = re.compile(r"^([EG])(\d+)-(\d+)$")
 _DLS_NEEDS_BUDGET = (
-    "compensator='dls' needs budget={vendor, grade, element_decenter, element_tilt}; "
+    "compensator='dls' needs budget={vendor, grade, element_decenter, element_tilt} (0 turns that axis off); "
     "r5: DLS with no compensator row is worse than paraxial. Nothing was opened."
 )
 _CB_RECOVERY = "reload your saved candidate with load_design"
@@ -1335,6 +1337,23 @@ def _author_tolerance_set(tde, operand_enum, authored):
             _cells.write_double_verified(op, _MAX_COL, "Max", float(entry["max"]))
 
 
+def _strehl_primary_note(system):
+    """D1: a warning line when the primary wavelength is not wave 1, else None. NEVER fails the run.
+
+    ``strehl_nominal`` is the wave-1 value; on a design whose primary is another wave the
+    number is not the primary-wavelength Strehl, so the envelope says both indices. Reuses
+    the repo's one primary read (``_solve_trace._primary_wave``: exactly one ``IsPrimary``
+    flag). An unreadable or ambiguous primary adds no warning, and so does any exception.
+    """
+    try:
+        primary, _fault = _st._primary_wave(system)
+    except Exception:  # noqa: BLE001 — the note is an adjunct; a failed read adds nothing
+        return None
+    if isinstance(primary, int) and not isinstance(primary, bool) and primary != 1:
+        return (f"strehl_nominal is wave 1; the primary wavelength is wave {primary}, "
+                "so it is not the primary-wavelength Strehl")
+    return None
+
 
 def _strehl_nominal(session):
     """Read ONE nominal Strehl number ALONGSIDE (D8). NEVER fails the run.
@@ -1670,6 +1689,12 @@ def _merit_mode_guard(criterion, mode):
             "nothing was opened", family="tolerancing_param", reason="merit_mc_only")
 
 
+def _contrast_requested(params):
+    """True for ``criterion='contrast'`` or a ``contrast`` object (the latter so a stray one is refused, not dropped)."""
+    from . import _tolerance_contrast as _tcon
+    return _tcon.wants_contrast(params)
+
+
 @_never_raise("tolerance")
 def tolerance(session, params, *, cap_s=None):
     """Run a tolerance analysis (sensitivity OR monte_carlo). See the module docstring.
@@ -1705,6 +1730,11 @@ def tolerance(session, params, *, cap_s=None):
     adds a conservative per-element TETX/TETY/TEDX/TEDY/TIRR set to the DEFAULT budget; ``strict``
     rejects the whole set on ANY gap. Never raises past the handler.
     """
+    # (step 3) criterion='contrast' builds the worst-ratio merit and calls THIS handler with criterion='merit'.
+    # First, so a contrast request to an intercepted mode is refused rather than dropped.
+    if _contrast_requested(params):
+        from . import _tolerance_contrast as _tcon
+        return _tcon.run(session, params, tolerance, cap_s=cap_s)
     # (r2) a ``seed`` handed to an intercepted mode that has no use for it is refused, before it is dropped.
     _seed_intercept_refusal(params)
     _airgap_intercept_refusal(params)        # the same, for ``airgap``: an intercepted mode builds no gap compensator
@@ -1771,7 +1801,7 @@ def tolerance(session, params, *, cap_s=None):
     if budget is None and _tc._is_dls(compensator):
         return _ac.error_envelope(
             "tolerance", "tolerancing_param",
-            "compensator='dls' needs budget={vendor, grade, element_decenter, element_tilt}; "
+            "compensator='dls' needs budget={vendor, grade, element_decenter, element_tilt} (0 turns that axis off); "
             "r5: DLS with no compensator row is worse than paraxial. Nothing was opened.",
         )
     if budget is not None:
@@ -1980,6 +2010,7 @@ def tolerance(session, params, *, cap_s=None):
             # Only the TDE cell's display/read-back rounds (0.0167 -> 0.017, 0.000123456 -> 0.0001235; no single rule); the engine
             # runs the full value (p260 O8). So the rule id stays keyed on the REQUESTED value (owner, round 8):
             # 0.0167 and 0.017 are different runs and get different ids (computed above, not re-keyed here).
+            warnings.extend(_tc.element_axis_off_warnings(budget))
             for axis in ("element_decenter", "element_tilt"):
                 if not math.isclose(effective[axis], budget[axis], rel_tol=1e-9, abs_tol=1e-12):
                     warnings.append(
@@ -2311,6 +2342,9 @@ def tolerance(session, params, *, cap_s=None):
         strehl_nominal, strehl_warning = _strehl_nominal(session)
         if strehl_warning:
             warnings.append(strehl_warning)
+        primary_note = _strehl_primary_note(system)
+        if primary_note:
+            warnings.append(primary_note)
 
         run_summary = {
             "criterion": readback["criterion"],
@@ -3054,6 +3088,7 @@ TOLERANCE_SPEC = ToolSpec(
         "strict": "boolean",
         "budget": "object",
         "criterion": "string",
+        "contrast": "object",                  # {frequency, floors, distortion_max_pct?, focus_travel_mm?}: _tolerance_contrast enforces the inner shape
         "compensator": "string",
         "sampling": "number",
         "cb_tilt": "object",
@@ -3088,7 +3123,7 @@ TOLERANCE_SPEC = ToolSpec(
         "Yield is the per-trial worst field over the fields and their mirror and two rotated images (-y, +-x for a +y field) (per_field.images), one compensator set (a house rule, stricter than criterion='wavefront', a field average). "
         "no_resolved_field_loss is a low-power screen (about 7-15 % family false-refusal rate; an exact test at few discordant builds), not proof that no field lost yield. "
         "Budget, one "
-        "of: budget={vendor, grade, element_decenter, element_tilt} (lens units/degrees, each applied in X and in Y) drives the engine "
+        "of: budget={vendor, grade, element_decenter, element_tilt} (lens units/degrees, each applied in X and in Y; 0 turns that axis off) drives the engine "
         "tolerance wizard with element decenter/tilt on; tolerances is a list of {type:<TDE "
         "code>, surface, surface2?, code?, param?, roll_surf?, delta>0 | min+max} (pass a "
         "RESOLVED code, never a phrase; range ops need surface2; TEZI/TEXI REQUIRE "
@@ -3100,7 +3135,8 @@ TOLERANCE_SPEC = ToolSpec(
         "lookup_operand without domain='tolerance' mis-routes to merit operands. For chapter "
         "context use search_reference. Criterion: 'wavefront' (RMS, waves; default), "
         "'spot' (RMS radius, lens units) or 'merit' (sensitivity & MC: the loaded merit function; compare only "
-        "on the same merit). Compensator: 'paraxial' (default) refocuses back "
+        "on the same merit) or 'contrast' (contrast={frequency lp/mm, floors one or per field, distortion_max_pct?, focus_travel_mm? (MC, dls)}: "
+        "worst of (1 - MTF)/(1 - floor) and distortion/limit over the fields and their mirrors, pass at 1, no threshold; paraxial or dls). Compensator: 'paraxial' (default) refocuses back "
         "focus paraxially and user COMP/CPAR rows are inert; 'dls' (budget required) "
         "optimizes the wizard's back-focus COMP by damped least squares, cycle cap 3; "
         "'dls_cb_tilt' (monte_carlo, budget) adds a group alignment-tilt compensator, "

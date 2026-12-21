@@ -12,7 +12,10 @@ lens and the script that measures a lens file the way the pages do. The opus-cha
 | [glass-picking](glass-picking/README.md), 10× | [brief-glass-ab.md](glass-picking/10x/brief-glass-ab.md) | not included | `glass-picking/10x/result_10x-form-step.zmx` | `glass-picking/10x/result_10x-agent-run1.zmx`, `result_10x-agent-run2.zmx`, `result_10x-agent-run3.zmx`; Hammer: `result_10x-hammer.zmx` |
 | [glass-picking](glass-picking/README.md), 20× | [brief-glass-ab.md](glass-picking/20x/brief-glass-ab.md) | not included | `glass-picking/20x/result_20x-start.zmx` | `glass-picking/20x/result_20x-agent-run1.zmx`, `result_20x-agent-run2.zmx`; Hammer: `result_20x-hammer.zmx` |
 | [tolerance-desensitize](tolerance-desensitize/README.md), 10× | [brief.md](tolerance-desensitize/10x/brief.md) | not included | `tolerance-desensitize/10x/result_10x-start.zmx` | `tolerance-desensitize/10x/result_10x-agent-run1.zmx`, `result_10x-agent-run2.zmx`, `result_10x-agent-run3.zmx`, `result_10x-agent-run4.zmx`; judge merit: `judge_worstfield.MF` |
-| [demo-0-2-8](demo-0-2-8/README.md), six lenses, five judged as built | [brief-10x.md](demo-0-2-8/brief-10x.md), [brief-camera-asphere.md](demo-0-2-8/brief-camera-asphere.md), [brief-camera-spherical.md](demo-0-2-8/brief-camera-spherical.md), [brief-camera-23in.md](demo-0-2-8/brief-camera-23in.md), [brief-scan.md](demo-0-2-8/brief-scan.md), [brief-lwir.md](demo-0-2-8/brief-lwir.md) | not included | 60× seed (10×); none (the other five) | `demo-0-2-8/result_10x.zmx`, `result_camera-asphere.zmx`, `result_camera-spherical.zmx`, `result_camera-23in.zmx`, `result_scan.zmx`, `result_lwir.zmx` |
+| [demo-0-2-8](demo-0-2-8/README.md), four lenses, three judged as built | [brief-10x.md](demo-0-2-8/brief-10x.md), [brief-camera-spherical.md](demo-0-2-8/brief-camera-spherical.md), [brief-scan.md](demo-0-2-8/brief-scan.md), [brief-lwir.md](demo-0-2-8/brief-lwir.md) | not included | 60× seed (10×); none (the other three) | `demo-0-2-8/result_10x.zmx`, `result_camera-spherical.zmx`, `result_scan.zmx`, `result_lwir.zmx` |
+| [demo-0-2-9](demo-0-2-9/swir.md), 25 mm f/2.8 SWIR lens, judged as built | [brief-swir.md](demo-0-2-9/brief-swir.md) | not included | none | `demo-0-2-9/result_swir.zmx` |
+| [demo-0-2-9](demo-0-2-9/mv25-optimax.md), 25 mm f/2.8 machine-vision lens, one shop's glass list, judged as built | [brief-mv25-optimax.md](demo-0-2-9/brief-mv25-optimax.md) | not included | none | `demo-0-2-9/result_mv25-optimax.zmx` |
+| [demo-0-2-9](demo-0-2-9/qwen-mv25.md), the same lens task on a smaller local model, judged as built | [brief-qwen-mv25.md](demo-0-2-9/brief-qwen-mv25.md) | not included | none | `demo-0-2-9/result_qwen-mv25.zmx` |
 | [opus-chains-0-2-6](opus-chains-0-2-6/README.md), 10× and 266 nm | not included | not included | 60× seed (chain 1); the chain 1 form lens (chain 2) | not included: this demo is the results page only |
 
 The 60× seed is `seeds/seed_BEST_apo60x.zmx`.
@@ -24,7 +27,7 @@ is there, and these demos' briefs as filled examples.
 
 Each brief is the text the agent received, with one difference: the line that named the lens file
 reads `{SEED}` here. In each run it was the full path of that run's own copy of the starting lens.
-The tolerance-desensitize and demo-0-2-8 briefs have further edits, which each lists at its top.
+The tolerance-desensitize, demo-0-2-8 and demo-0-2-9 briefs have further edits, which each lists at its top.
 
 ## The stage logs
 

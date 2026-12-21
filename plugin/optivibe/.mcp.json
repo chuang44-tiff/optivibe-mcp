@@ -6,7 +6,7 @@
         "--python",
         "3.11",
         "--from",
-        "optivibe-mcp==0.2.8",
+        "optivibe-mcp==0.2.9",
         "optivibe-mcp"
       ]
     }

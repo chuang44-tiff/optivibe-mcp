@@ -7,10 +7,13 @@ prior split (``lookup_glass`` stripped path components + appended ``.AGF`` while
 catalog like ``C:\\tmp\\FAKECAT`` resolved differently across the three tools.
 ``normalize_catalog`` is now the single normalizer all three ride.
 """
+import json
+import math
 import os
 
 from ..errors import ToolParamError
-from ..glass_build import PAIR_ELIGIBLE_SQL
+from ..glass_build import PAIR_ELIGIBLE_SQL, in_band
+from ..glass_dispersion import index_at
 
 
 def candidate_entry(catalog, name, vd, pg_f_valid, nd_valid):
@@ -19,8 +22,12 @@ def candidate_entry(catalog, name, vd, pg_f_valid, nd_valid):
             "pg_f_valid": bool(pg_f_valid), "nd_valid": bool(nd_valid)}
 
 
-def ambiguous_message(what, count, param):
+def ambiguous_message(what, count, param, band=None):
     """The one ambiguous_glass text both tools serve (`what` = "name" / "anchor name")."""
+    if band is not None:
+        return (f"{what} resolves in {count} catalogs; pass {param}. With a band, a candidate "
+                "pairs when its formula range covers the band and its index changes enough "
+                "across the band to compute V and P.")
     return (f"{what} resolves in {count} catalogs; pass {param}. Only a candidate with vd "
             "non-null and pg_f_valid and nd_valid both true can be paired; pin one of those.")
 
@@ -156,3 +163,86 @@ def _same_physical_glass(row_a, row_b):
         and abs(vd_a - vd_b) <= _IDENT_VD_TOL
         and abs(pgf_a - pgf_b) <= _IDENT_PG_F_TOL
     )
+
+
+# --- dispersion over a caller's band ---------------------------------------------------
+
+#: The three band params, short to long (micrometres). All three or none.
+BAND_PARAMS = ("band_short", "band_center", "band_long")
+# No catalog glass covers beyond 39 um; a larger value was almost surely typed in nanometres.
+_MAX_BAND_UM = 100.0
+# Below this index spread across the band the difference is lost in floating-point rounding of the
+# formula (about 1e-15), so V and P would be noise; the glass reads as having no band numbers.
+_MIN_BAND_SPREAD = 1e-9
+
+
+def _band_value(name, value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ToolParamError(f"'{name}' must be a number (micrometres)")
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        raise ToolParamError(f"'{name}' is too large for a number") from None
+    if not finite or value <= 0:
+        raise ToolParamError(f"'{name}' must be a finite number > 0 (micrometres)")
+    if value > _MAX_BAND_UM:
+        raise ToolParamError(
+            f"'{name}' is in micrometres; {value:g} looks like nanometres "
+            f"(no catalog glass reaches {_MAX_BAND_UM:g} um; the d line is 0.5876)"
+        )
+    return float(value)
+
+
+def resolve_band(params):
+    """``(short, center, long)`` in micrometres, or ``None`` when no band param is given.
+
+    All three or none; each a finite number in (0, 100] um; strictly short < center < long.
+    """
+    given = [k for k in BAND_PARAMS if k in params]
+    if not given:
+        return None
+    if len(given) != len(BAND_PARAMS):
+        missing = ", ".join(k for k in BAND_PARAMS if k not in params)
+        raise ToolParamError(
+            f"a band needs all three of band_short, band_center, band_long (micrometres); missing {missing}"
+        )
+    band = tuple(_band_value(k, params[k]) for k in BAND_PARAMS)
+    if not band[0] < band[1] < band[2]:
+        raise ToolParamError("the band must satisfy band_short < band_center < band_long")
+    return band
+
+
+def band_covered(min_wave, max_wave, band):
+    """True when all three band wavelengths lie in the glass's formula range."""
+    return all(in_band(min_wave, max_wave, w) for w in band)
+
+
+def band_numbers(formula, cd, min_wave, max_wave, band):
+    """``(v_band, p_band, (n_short, n_center, n_long))`` for one glass, or ``None``.
+
+    ``v_band = (n_center - 1) / (n_short - n_long)`` and ``p_band = (n_short - n_center) /
+    (n_short - n_long)``. ``None`` when a band wavelength is outside ``[min_wave, max_wave]``
+    (never extrapolated), the formula does not evaluate, or ``n_short == n_long``. ``cd`` is
+    the stored JSON text or an already-parsed list. Also ``None`` when an index is not finite or
+    the spread ``|n_short - n_long|`` is below ``_MIN_BAND_SPREAD`` (too narrow a band to resolve).
+    """
+    if not band_covered(min_wave, max_wave, band):
+        return None
+    if isinstance(cd, str):
+        try:
+            cd = json.loads(cd)
+        except ValueError:
+            return None
+    if not isinstance(cd, list):
+        return None
+    n = tuple(index_at(formula, cd, w) for w in band)
+    if None in n or not all(math.isfinite(x) for x in n):
+        return None
+    ns, nc, nl = n
+    spread = ns - nl
+    if not math.isfinite(spread) or abs(spread) < _MIN_BAND_SPREAD:
+        return None
+    v, p = (nc - 1.0) / spread, (ns - nc) / spread
+    if not (math.isfinite(v) and math.isfinite(p)):
+        return None
+    return v, p, n

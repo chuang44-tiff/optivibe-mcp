@@ -914,30 +914,6 @@ def test_subagent_trials_do_not_change_the_parents_own_block(sdir, cwd):
     assert [e["kind"] for e in _events(sdir)] == ["trial", "stop"]
 
 
-# ---- the shipped glass-trial runner's trials are the parent's own sweep ---------------------------------------------
-
-def _runner_post(cwd_, fx, resp=None):
-    d = json.loads(_agent_post(cwd_, fx, resp=resp))
-    d["agent_type"] = h.RUNNER_AGENT
-    return json.dumps(d)
-
-
-def test_runner_trial_is_logged_and_parent_stop_blocks(sdir, cwd):
-    fx = load_fixture()
-    run_hook(["enforce", "prompt"], _prompt_input(cwd))
-    r = run_hook(["enforce", "post"], _runner_post(cwd, fx))
-    assert r.returncode == 0 and "of 60 min elapsed" in json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
-    assert [e["kind"] for e in _events(sdir)] == ["trial"]
-    r = run_hook(["enforce", "stop"], _stop_input(cwd))
-    assert json.loads(r.stdout)["decision"] == "block"
-
-
-def test_runner_name_matches_the_shipped_agent_file():
-    f = os.path.join(REPO, ".claude", "agents", h.RUNNER_AGENT + ".md")
-    head = open(f, encoding="utf-8").read().split("---")[1]
-    assert "name: %s" % h.RUNNER_AGENT in head.splitlines()
-
-
 # ---- a failed but restored call keeps its rows ------------------------------------------------------------------
 
 def _failed_resp(restored):
