@@ -20,3 +20,10 @@ ZOS-API, and all vendor-derived reference data (glass catalog, manual index,
 operand/tolerance descriptions) is built locally on the user's machine from
 their own licensed install and is never committed. See PROVENANCE.md for the
 data-source and license ledger.
+
+------------------------------------------------------------------------------
+
+The OptiVibe mascot, the robot with the baton in doc/ad/optivibe-ad.gif, is
+not under the Apache License 2.0. It is licensed under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). Credit: "OptiVibe mascot by
+chuang44-tiff", with a link to https://github.com/chuang44-tiff/optivibe-optiland.

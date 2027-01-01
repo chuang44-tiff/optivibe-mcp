@@ -182,3 +182,7 @@ Issues and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Pl
 Apache License 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). optivibe-mcp is code-only, drives your own licensed
 OpticStudio install, and is not affiliated with or endorsed by Ansys/Zemax. Data sources and licences:
 [PROVENANCE.md](PROVENANCE.md).
+
+The OptiVibe mascot, the robot with the baton in the film, is not under Apache 2.0 but under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/): use it for anything, also to sell, with the credit "OptiVibe mascot by
+chuang44-tiff" and a link to https://github.com/chuang44-tiff/optivibe-optiland.
